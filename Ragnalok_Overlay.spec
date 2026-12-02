@@ -7,7 +7,7 @@ datas = [
     ('filters_config.json', '.'),
     ('kafra_network.json', '.'),
     ('learned_warps.json', '.'),
-    ('camera_calibration.json', '.'),
+    ('camera_offsets.json', '.'),
     ('world_routes.json', '.'),
     ('assets', 'assets'),
 ]

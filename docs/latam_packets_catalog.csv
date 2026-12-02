@@ -1,0 +1,1002 @@
+opcode_hex,direcao,tamanho_latam,nome_simbolico,layout_struct,categoria,status_no_projeto,utilidade_pratica
+0x0073,S->C,11,ZC_ACCEPT_ENTER,"11B (tick, 3B_pos, xSize, ySize)",Movimento & Teleporte,USADO,Confirmação de entrada no mapa
+0x0075,S->C,-1,ZC_NOTIFY_CARTITEM_COUNTINFO,"14B (cur_cnt, max_cnt, cur_w, max_w)",Loot & Inventário,NAO_USADO,Capacidade do carrinho
+0x0076,S->C,9,ZC_NOTIFY_PLAYERCHAT,"-1 (var: len, msg)","Segurança, Players & Anti-Cheat",NAO_USADO,Chat de jogador próximo
+0x0077,S->C,5,ZC_NPCACK_MAPMOVE_OLD,22B,Movimento & Teleporte,NAO_USADO,Teleporte legado
+0x0078,S->C,55,ZC_NOTIFY_STANDENTRY,55B,"Segurança, Players & Anti-Cheat",USADO,Entidade parada (legado)
+0x0079,S->C,53,ZC_NOTIFY_NEWENTRY,53B,"Segurança, Players & Anti-Cheat",PARCIAL,Nova entidade (legado)
+0x007A,S->C,58,ZC_NOTIFY_ACTENTRY,58B,Combate & Skills,NAO_USADO,Entidade em ação (legado)
+0x007B,S->C,60,ZC_NOTIFY_MOVEENTRY,60B,"Segurança, Players & Anti-Cheat",USADO,Entidade em movimento (legado)
+0x007C,S->C,44,ZC_NOTIFY_STANDENTRY_NPC,44B,Kafra & NPC/Comércio,USADO,Spawn de NPC (legado)
+0x007F,S->C,6,ZC_NOTIFY_TIME,6B (tick),"Segurança, Players & Anti-Cheat",USADO,Resposta de heartbeat do servidor
+0x0080,S->C,7,ZC_NOTIFY_VANISH,"7B (gid, type)","Segurança, Players & Anti-Cheat",USADO,Entidade saiu de visão / morreu / desconectou
+0x0081,S->C,3,ZC_NOTIFY_BAN,3B (error_code),"Segurança, Players & Anti-Cheat",NAO_USADO,Erro de login/conexão
+0x0083,S->C,2,ZC_ACCEPT_QUIT,2B,Movimento & Teleporte,NAO_USADO,Confirmação de saída do jogo
+0x0084,S->C,2,ZC_REFUSE_QUIT,2B,Movimento & Teleporte,NAO_USADO,Recusa de saída (em combate)
+0x0086,S->C,16,ZC_NOTIFY_PLAYERMOVE,"16B (gid, 6B_coords, tick)",Movimento & Teleporte,USADO,Movimento de entidade visível
+0x0087,S->C,12,ZC_NOTIFY_MOVE,"12B (tick, 6B_coords)",Movimento & Teleporte,USADO,Confirmação de movimento do jogador
+0x0088,S->C,10,ZC_STOPMOVE,"10B (gid, x, y)",Movimento & Teleporte,USADO,Parada forçada / snapping de posição
+0x008A,S->C,29,ZC_NOTIFY_ACT,"29B (src, dst, tick, dmg, div, type)",Combate & Skills,USADO,Ataque/dano clássico
+0x008B,S->C,23,ZC_NOTIFY_ACT_POSITION,23B,Combate & Skills,NAO_USADO,Ação com posição
+0x008D,S->C,-1,ZC_NOTIFY_CHAT,"-1 (var: len, gid, msg)","Segurança, Players & Anti-Cheat",NAO_USADO,Chat público local (detecta players)
+0x008E,S->C,-1,ZC_NOTIFY_CHAT_PARTY,"-1 (var: len, msg)","Segurança, Players & Anti-Cheat",PARCIAL,Chat próprio/grupo
+0x0090,C->S,7,CZ_CONTACTNPC,"<HIB (npc_gid, action)",Kafra & NPC/Comércio,USADO,Abrir diálogo com NPC
+0x0091,S->C,22,ZC_NPCACK_MAPMOVE,"22B (map16, x, y)",Movimento & Teleporte,USADO,Teleporte no mesmo map-server
+0x0092,S->C,28,ZC_NPCACK_SERVERMOVE_OLD,"28B (map16, x, y, ip, port)",Movimento & Teleporte,USADO,Troca de map-server (legado)
+0x0093,S->C,2,ZC_NPCACK_ENABLE,2B,Kafra & NPC/Comércio,NAO_USADO,Habilitar interação com NPC
+0x0095,S->C,30,ZC_ACK_REQNAME,"30B (aid, name24)","Segurança, Players & Anti-Cheat",USADO,Nome de entidade
+0x0097,S->C,-1,ZC_WHISPER,"-1 (var: len, sender24, msg)","Segurança, Players & Anti-Cheat",NAO_USADO,PM/Whisper recebido (alerta de player/GM)
+0x0098,S->C,3,ZC_ACK_WHISPER,3B (result),"Segurança, Players & Anti-Cheat",NAO_USADO,Confirmação de envio de whisper
+0x009A,S->C,-1,ZC_BROADCAST,"-1 (var: len, msg)","Segurança, Players & Anti-Cheat",NAO_USADO,Broadcast global/GM
+0x009C,S->C,9,ZC_CHANGE_DIRECTION,"9B (aid, head_dir, dir)",Movimento & Teleporte,NAO_USADO,Mudança de direção de entidade
+0x009D,S->C,19,ZC_ITEM_ENTRY,17B,Loot & Inventário,USADO,Item já presente no chão ao entrar
+0x009E,S->C,17,ZC_ITEM_FALL_ENTRY,17B,Loot & Inventário,USADO,Item dropado no chão (clássico)
+0x00A0,S->C,33,ZC_ITEM_PICKUP_ACK,33B,Loot & Inventário,USADO,Ack de coleta (legado)
+0x00A1,S->C,6,ZC_ITEM_DISAPPEAR,6B (gid),Loot & Inventário,USADO,Item removido do chão
+0x00A3,S->C,-1,ZC_EVENT_0x00A3,-1B,Status & Buffs,NAO_USADO,Notificação S->C registrada em CGameMode::ProcessPacket
+0x00A4,S->C,-1,ZC_EVENT_0x00A4,-1B,Status & Buffs,NAO_USADO,Notificação S->C registrada em CGameMode::ProcessPacket
+0x00A5,S->C,-1,ZC_EVENT_0x00A5,-1B,Status & Buffs,NAO_USADO,Notificação S->C registrada em CGameMode::ProcessPacket
+0x00A6,S->C,-1,ZC_EVENT_0x00A6,-1B,Status & Buffs,NAO_USADO,Notificação S->C registrada em CGameMode::ProcessPacket
+0x00A7,C->S,8,CZ_USE_ITEM,"<HHI (inv_index, aid)",Loot & Inventário,USADO,Usar item/consumível (LATAM)
+0x00A8,S->C,7,ZC_EVENT_0x00A8,7B,Status & Buffs,NAO_USADO,Notificação S->C registrada em CGameMode::ProcessPacket
+0x00AA,S->C,9,ZC_EVENT_0x00AA,9B,Status & Buffs,NAO_USADO,Notificação S->C registrada em CGameMode::ProcessPacket
+0x00AB,C->S,4,CZ_REQ_TAKEOFF_EQUIP,<HH (index),Loot & Inventário,NAO_USADO,Desequipar item
+0x00AC,S->C,7,ZC_REQ_TAKEOFF_EQUIP_ACK,"7B (index, where, result)",Loot & Inventário,NAO_USADO,Confirmação de desequipar
+0x00AF,S->C,6,ZC_ITEM_THROW_ACK,"6B (index, count)",Loot & Inventário,USADO,Item removido do inventário
+0x00B0,S->C,8,ZC_PAR_CHANGE,"8B (var_id, value)",Status & Buffs,USADO,"Atributos curtos (HP, SP, Peso, Vel)"
+0x00B1,S->C,8,ZC_LONGPAR_CHANGE,"8B (var_id, value)",Status & Buffs,USADO,Zeny e parâmetros longos
+0x00B2,C->S,3,CZ_RESTART,"<HB (type: 0=save, 1=char)",Movimento & Teleporte,USADO,Respawn ou voltar à seleção de char
+0x00B3,S->C,3,ZC_RESTART_ACK,3B (type),Movimento & Teleporte,NAO_USADO,Confirmação de respawn/char select
+0x00B4,S->C,-1,ZC_SAY_DIALOG,"-1 (var: npc_gid, text)",Kafra & NPC/Comércio,USADO,Texto de diálogo do NPC
+0x00B5,S->C,6,ZC_WAIT_DIALOG,6B (npc_gid),Kafra & NPC/Comércio,USADO,Botão Next no diálogo
+0x00B6,S->C,6,ZC_CLOSE_DIALOG,6B (npc_gid),Kafra & NPC/Comércio,USADO,Botão Close no diálogo
+0x00B7,S->C,-1,ZC_MENU_LIST,"-1 (var: npc_gid, options)",Kafra & NPC/Comércio,USADO,Lista de opções do menu NPC
+0x00B8,C->S,7,CZ_CHOOSE_MENU,"<HIB (npc_gid, choice)",Kafra & NPC/Comércio,USADO,Selecionar opção de menu NPC
+0x00B9,C->S,6,CZ_REQ_NEXT_SCRIPT,<HI (npc_gid),Kafra & NPC/Comércio,USADO,Avançar diálogo (Next)
+0x00BA,C->S,2,CZ_REQ_STATUS,<H,Status & Buffs,NAO_USADO,Solicitar janela de atributos
+0x00BB,C->S,5,CZ_STATUS_CHANGE,"<HBB (type, amount)",Status & Buffs,NAO_USADO,Distribuir ponto de atributo
+0x00BC,S->C,6,ZC_STATUS_CHANGE_ACK,"6B (type, ok, val)",Status & Buffs,NAO_USADO,Confirmação de ponto de atributo
+0x00BD,S->C,44,ZC_STATUS,"44B (status_points, stats...)",Status & Buffs,NAO_USADO,Pacote completo de atributos base
+0x00BE,S->C,5,ZC_STATUS_CHANGE,"5B (type, val)",Status & Buffs,PARCIAL,Atualização de custo de atributo
+0x00BF,C->S,3,CZ_REQ_EMOTION,<HB (type),"Segurança, Players & Anti-Cheat",NAO_USADO,Enviar emote
+0x00C0,S->C,8,ZC_EMOTION,"7B (aid, type)","Segurança, Players & Anti-Cheat",USADO,Emote de player/NPC
+0x00C2,S->C,6,ZC_USER_COUNT,6B (count),"Segurança, Players & Anti-Cheat",NAO_USADO,Total de jogadores online
+0x00C3,S->C,8,ZC_SPRITE_CHANGE,"8B (aid, type, val)",Status & Buffs,NAO_USADO,Mudança de sprite/equip visual
+0x00C4,S->C,6,ZC_SELECT_DEALTYPE,6B (npc_gid),Kafra & NPC/Comércio,USADO,NPC oferecendo Comprar/Vender
+0x00C5,C->S,7,CZ_ACK_SELECT_DEALTYPE,"<HIB (npc_gid, type)",Kafra & NPC/Comércio,NAO_USADO,Escolher Comprar (0) ou Vender (1)
+0x00C6,S->C,-1,ZC_PC_PURCHASE_ITEMLIST,-1 (var: itens),Kafra & NPC/Comércio,USADO,Lista de itens à venda no NPC
+0x00C7,S->C,-1,ZC_PC_SELL_ITEMLIST,-1 (var: itens),Kafra & NPC/Comércio,NAO_USADO,Lista de itens vendáveis ao NPC
+0x00C8,C->S,-1,CZ_PC_PURCHASE_ITEMLIST,-1 (var: itens),Kafra & NPC/Comércio,NAO_USADO,Comprar itens em loja NPC
+0x00CA,S->C,3,ZC_PC_PURCHASE_RESULT,3B (result),Kafra & NPC/Comércio,NAO_USADO,Resultado da compra no NPC
+0x00CB,S->C,3,ZC_PC_SELL_RESULT,3B (result),Kafra & NPC/Comércio,NAO_USADO,Resultado da venda no NPC
+0x00CC,C->S,6,CZ_DISCONNECT_CHARACTER,<HI (aid),"Segurança, Players & Anti-Cheat",NAO_USADO,Comando de desconectar personagem
+0x00CD,S->C,3,ZC_EVENT_0x00CD,3B,Status & Buffs,NAO_USADO,Notificação S->C registrada em CGameMode::ProcessPacket
+0x00CE,C->S,2,CZ_DISCONNECT_ALL_CHARACTER,<H,"Segurança, Players & Anti-Cheat",NAO_USADO,Desconectar todos (GM)
+0x00D1,S->C,4,ZC_SETTING_WHISPER_PC,"4B (type, result)","Segurança, Players & Anti-Cheat",NAO_USADO,Configuração de bloqueio de whisper
+0x00D2,S->C,4,ZC_SETTING_WHISPER_STATE,"4B (type, result)","Segurança, Players & Anti-Cheat",NAO_USADO,Estado de bloqueio de whisper
+0x00D4,S->C,-1,ZC_WHISPER_LIST,-1 (var),"Segurança, Players & Anti-Cheat",NAO_USADO,Lista de bloqueio de whisper
+0x00D5,C->S,-1,CZ_CREATE_CHATROOM,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Criar sala de chat
+0x00D6,S->C,3,ZC_ACK_CREATE_CHATROOM,3B (result),Kafra & NPC/Comércio,NAO_USADO,Confirmação de sala de chat
+0x00D7,S->C,-1,ZC_ROOM_NEWENTRY,-1 (var),Kafra & NPC/Comércio,USADO,Placa de sala de chat no chão
+0x00D8,S->C,6,ZC_DESTROY_ROOM,6B (room_id),Kafra & NPC/Comércio,USADO,Remoção de sala de chat
+0x00D9,C->S,14,CZ_REQ_ENTER_ROOM,<HI8s,Kafra & NPC/Comércio,NAO_USADO,Entrar em sala de chat
+0x00DA,S->C,3,ZC_REFUSE_ENTER_ROOM,3B (result),Kafra & NPC/Comércio,NAO_USADO,Recusa ao entrar em sala de chat
+0x00DB,S->C,-1,ZC_ENTER_ROOM,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Entrada em sala de chat
+0x00DC,S->C,28,ZC_MEMBER_NEWENTRY,28B,Kafra & NPC/Comércio,NAO_USADO,Membro entrou na sala de chat
+0x00DD,S->C,29,ZC_MEMBER_EXIT,29B,Kafra & NPC/Comércio,NAO_USADO,Membro saiu da sala de chat
+0x00DE,C->S,-1,CZ_CHANGE_CHATROOM,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Alterar config da sala de chat
+0x00DF,S->C,-1,ZC_ROLE_CHANGE,30B,Kafra & NPC/Comércio,NAO_USADO,Mudança de dono da sala de chat
+0x00E0,C->S,30,CZ_REQ_ROLE_CHANGE,<HI24s,Kafra & NPC/Comércio,NAO_USADO,Passar liderança da sala de chat
+0x00E1,S->C,30,ZC_CHANGE_CHATROOM_OWNER,30B,Kafra & NPC/Comércio,NAO_USADO,Atualização de sala de chat
+0x00E2,C->S,26,CZ_REQ_EXPEL_MEMBER,<H24s,Kafra & NPC/Comércio,NAO_USADO,Expulsar da sala de chat
+0x00E3,C->S,2,CZ_EXIT_ROOM,<H,Kafra & NPC/Comércio,NAO_USADO,Sair da sala de chat
+0x00E4,C->S,6,CZ_REQ_EXCHANGE_ITEM,<HI (aid),Kafra & NPC/Comércio,NAO_USADO,Solicitar troca (trade) com jogador
+0x00E5,S->C,26,ZC_REQ_EXCHANGE_ITEM,26B (name24),Kafra & NPC/Comércio,PARCIAL,Convite de troca recebido
+0x00E6,C->S,4,CZ_ACK_EXCHANGE_ITEM,<HB (result),Kafra & NPC/Comércio,PARCIAL,Aceitar/recusar troca
+0x00E7,S->C,3,ZC_ACK_EXCHANGE_ITEM,3B (result),Kafra & NPC/Comércio,NAO_USADO,Resposta de solicitação de troca
+0x00EA,S->C,5,ZC_ACK_ADD_EXCHANGE_ITEM,"5B (index, result)",Kafra & NPC/Comércio,NAO_USADO,Confirmação de item na troca
+0x00EB,C->S,2,CZ_CONCLUDE_EXCHANGE_ITEM,<H,Kafra & NPC/Comércio,NAO_USADO,Confirmar (OK) troca
+0x00EC,S->C,3,ZC_CONCLUDE_EXCHANGE_ITEM,3B (who),Kafra & NPC/Comércio,NAO_USADO,Parte confirmou a troca
+0x00ED,C->S,2,CZ_CANCEL_EXCHANGE_ITEM,<H,Kafra & NPC/Comércio,NAO_USADO,Cancelar troca
+0x00EE,S->C,2,ZC_CANCEL_EXCHANGE_ITEM,2B,Kafra & NPC/Comércio,NAO_USADO,Troca cancelada
+0x00EF,C->S,2,CZ_EXEC_EXCHANGE_ITEM,<H,Kafra & NPC/Comércio,NAO_USADO,Finalizar (Trade) troca
+0x00F0,S->C,3,ZC_EXEC_EXCHANGE_ITEM,3B (result),Kafra & NPC/Comércio,PARCIAL,Resultado final da troca
+0x00F1,S->C,2,ZC_EXCHANGEITEM_UNDO,2B,Kafra & NPC/Comércio,NAO_USADO,Desfazer conclusão da troca
+0x00F2,S->C,6,ZC_NOTIFY_STOREITEM_COUNTINFO,"6B (count, max)",Kafra & NPC/Comércio,USADO,Capacidade usada/máxima do armazém
+0x00F6,S->C,8,ZC_DELETE_ITEM_FROM_STORE,"8B (index, amount)",Kafra & NPC/Comércio,USADO,Item retirado do armazém
+0x00F7,C->S,2,CZ_CLOSE_STORE,<H,Kafra & NPC/Comércio,USADO,Fechar armazém Kafra (LATAM 2B)
+0x00F8,S->C,2,ZC_CLOSE_STORE,2B,Kafra & NPC/Comércio,USADO,Armazém fechado pelo servidor
+0x00FA,S->C,3,ZC_ORGANIZE_PARTY_ACK,3B (result),Kafra & NPC/Comércio,NAO_USADO,Resultado de criação de grupo
+0x00FB,S->C,-1,ZC_GROUP_LIST,"-1 (var: party_name, members)","Segurança, Players & Anti-Cheat",NAO_USADO,Lista de membros do grupo
+0x00FD,S->C,27,ZC_ACK_REQ_JOIN_GROUP,"27B (name24, result)","Segurança, Players & Anti-Cheat",NAO_USADO,Resposta de convite de grupo
+0x00FE,S->C,30,ZC_REQ_JOIN_GROUP,"30B (party_id, name24)","Segurança, Players & Anti-Cheat",PARCIAL,Convite de grupo recebido
+0x0100,C->S,8,CZ_CHANGE_GROUPEXPOPTION,<HII,"Segurança, Players & Anti-Cheat",USADO,Alterar divisão de EXP do grupo
+0x0101,S->C,6,ZC_GROUPINFO_CHANGE,"6B (exp, item)","Segurança, Players & Anti-Cheat",PARCIAL,Configuração de divisão do grupo
+0x0102,C->S,6,CZ_CHANGE_GROUPEXPOPTION_OLD,<H,"Segurança, Players & Anti-Cheat",NAO_USADO,Opção de EXP de grupo
+0x0103,C->S,30,CZ_REQ_EXPEL_GROUP_MEMBER,<HI24s,"Segurança, Players & Anti-Cheat",NAO_USADO,Expulsar membro do grupo
+0x0104,S->C,79,ZC_ADD_MEMBER_TO_GROUP,79B,"Segurança, Players & Anti-Cheat",NAO_USADO,Membro entrou no grupo
+0x0105,S->C,31,ZC_DELETE_MEMBER_FROM_GROUP,31B,"Segurança, Players & Anti-Cheat",NAO_USADO,Membro saiu/foi expulso do grupo
+0x0106,S->C,10,ZC_NOTIFY_HP_TO_GROUPM,"10B (aid, hp, max_hp)",Status & Buffs,NAO_USADO,HP de membro do grupo
+0x0107,S->C,10,ZC_NOTIFY_POSITION_TO_GROUPM,"10B (aid, x, y)",Movimento & Teleporte,NAO_USADO,Posição de membro do grupo
+0x0109,S->C,-1,ZC_NOTIFY_CHAT_PARTY,"-1 (var: aid, msg)","Segurança, Players & Anti-Cheat",NAO_USADO,Mensagem no chat do grupo
+0x010A,S->C,6,ZC_MVP_GETTING_ITEM,4B (item_id),Loot & Inventário,NAO_USADO,Item obtido por MVP
+0x010B,S->C,6,ZC_MVP_GETTING_SPECIAL_EXP,6B (exp),Status & Buffs,PARCIAL,EXP bônus de MVP
+0x010C,S->C,6,ZC_MVP,6B (aid),Combate & Skills,NAO_USADO,Efeito visual de MVP
+0x010D,S->C,2,ZC_THROW_MVPITEM,2B,Loot & Inventário,NAO_USADO,Aviso de drop MVP
+0x010E,S->C,11,ZC_SKILLINFO_UPDATE,"11B (skill_id, lv, sp, range, up)",Combate & Skills,NAO_USADO,Atualização de skill
+0x010F,S->C,-1,ZC_SKILLINFO_LIST,-1 (var: lista de skills),Combate & Skills,USADO,Árvore completa de skills
+0x0110,S->C,14,ZC_ACK_TOUSESKILL,"14B (skill_id, fail, cause)",Combate & Skills,USADO,Motivo de falha ao usar skill
+0x0111,S->C,39,ZC_ADD_SKILL,39B,Combate & Skills,NAO_USADO,Nova skill temporária/plágio
+0x0112,C->S,4,CZ_UPGRADE_SKILLLEVEL,<HH (skill_id),Combate & Skills,NAO_USADO,Upar nível de skill
+0x0114,S->C,31,ZC_NOTIFY_SKILL,31B,Combate & Skills,PARCIAL,Notificação de skill com dano
+0x0115,S->C,35,ZC_NOTIFY_SKILL_POSITION,35B,Combate & Skills,NAO_USADO,Skill com empurrão/posição
+0x0117,S->C,18,ZC_NOTIFY_GROUNDSKILL,"18B (skill_id, aid, lv, x, y, tick)",Combate & Skills,NAO_USADO,Skill de solo aplicada
+0x0118,C->S,2,CZ_CANCEL_LOCKON,<H,Combate & Skills,NAO_USADO,Cancelar ataque travado
+0x0119,S->C,13,ZC_STATE_CHANGE,"13B (aid, body, health, effect)",Status & Buffs,USADO,Estado visual do personagem
+0x011A,S->C,15,ZC_USE_SKILL,"15B (skill_id, lv, dst, src, result)",Combate & Skills,USADO,Confirmação de skill sem cast
+0x011B,C->S,20,CZ_SELECT_WARPPOINT,<HH16s,Movimento & Teleporte,PARCIAL,Selecionar destino de Portal
+0x011C,S->C,68,ZC_WARPLIST,"68B (skill_id, 4x map16)",Movimento & Teleporte,USADO,Lista de mapas do Portal
+0x011D,C->S,2,CZ_REMEMBER_WARPPOINT,<H,Movimento & Teleporte,NAO_USADO,Salvar ponto de Portal (/memo)
+0x011E,S->C,3,ZC_ACK_REMEMBER_WARPPOINT,3B (error),Movimento & Teleporte,NAO_USADO,Confirmação de /memo
+0x011F,S->C,16,ZC_SKILL_ENTRY,16B,Combate & Skills,NAO_USADO,Skill no chão (trap/safety wall)
+0x0120,S->C,6,ZC_SKILL_DISAPPEAR,6B (aid),Combate & Skills,NAO_USADO,Skill no chão removida
+0x0121,S->C,14,ZC_NOTIFY_CARTITEM_COUNTINFO2,14B,Loot & Inventário,NAO_USADO,Peso/itens do carrinho
+0x0122,S->C,-1,ZC_EVENT_0x0122,-1B,Status & Buffs,NAO_USADO,Notificação S->C registrada em CGameMode::ProcessPacket
+0x0123,S->C,-1,ZC_EVENT_0x0123,-1B,Status & Buffs,NAO_USADO,Notificação S->C registrada em CGameMode::ProcessPacket
+0x0124,S->C,31,ZC_EVENT_0x0124,31B,Status & Buffs,NAO_USADO,Notificação S->C registrada em CGameMode::ProcessPacket
+0x0125,S->C,8,ZC_EVENT_0x0125,8B,Status & Buffs,NAO_USADO,Notificação S->C registrada em CGameMode::ProcessPacket
+0x0126,C->S,8,CZ_ACTION_0x0126,8B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x0127,C->S,8,CZ_ACTION_0x0127,8B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x0128,C->S,8,CZ_ACTION_0x0128,8B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x0129,C->S,8,CZ_ACTION_0x0129,8B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x012B,S->C,2,ZC_EVENT_0x012B,2B,Status & Buffs,NAO_USADO,Notificação S->C registrada em CGameMode::ProcessPacket
+0x012C,S->C,3,ZC_ADD_ITEM_TO_CART_ACK,3B (result),Loot & Inventário,NAO_USADO,Erro ao mover para carrinho
+0x012D,S->C,4,ZC_SHOP_ITEMLIST,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Lista da loja de vending própria
+0x012E,C->S,2,CZ_CLOSE_VENDING,<H,Kafra & NPC/Comércio,NAO_USADO,Fechar loja de vending própria
+0x0130,C->S,6,CZ_REQ_BUY_FROMMC,<HI,Kafra & NPC/Comércio,NAO_USADO,Abrir loja de player para ver itens
+0x0131,S->C,86,ZC_STORE_ENTRY,"86B (aid, shop_name)",Kafra & NPC/Comércio,USADO,Placa de loja de player no chão
+0x0132,S->C,6,ZC_DISAPPEAR_ENTRY,6B (aid),Kafra & NPC/Comércio,PARCIAL,Remoção de placa de loja
+0x0133,S->C,-1,ZC_PC_PURCHASE_ITEMLIST_FROMMC,-1 (var),Kafra & NPC/Comércio,PARCIAL,Itens à venda na loja do player
+0x0135,S->C,7,ZC_PC_PURCHASE_RESULT_FROMMC,7B,Kafra & NPC/Comércio,NAO_USADO,Resultado de compra em vending
+0x0136,S->C,-1,ZC_PC_PURCHASE_MYITEMLIST,-1 (var),Kafra & NPC/Comércio,USADO,Meus itens em vending
+0x0137,S->C,6,ZC_DELETEITEM_FROM_MCSTORE,6B,Kafra & NPC/Comércio,USADO,Item vendido no meu vending
+0x0139,S->C,16,ZC_EVENT_0x0139,16B,Status & Buffs,NAO_USADO,Notificação S->C registrada em CGameMode::ProcessPacket
+0x013A,S->C,4,ZC_ATTACK_RANGE,4B (range),Combate & Skills,NAO_USADO,Alcance de ataque atual
+0x013B,S->C,4,ZC_ACTION_FAILURE,4B (type),Combate & Skills,NAO_USADO,Falha de ação (ex: sem flecha)
+0x013C,S->C,4,ZC_EQUIP_ARROW,4B (index),Combate & Skills,NAO_USADO,Flecha equipada
+0x013D,S->C,6,ZC_RECOVERY,"6B (var_id, amount)",Status & Buffs,NAO_USADO,Recuperação de HP/SP
+0x013E,S->C,24,ZC_USESKILL_ACK,"24B (src, dst, x, y, skill_id, cast_ms)",Combate & Skills,USADO,Início de conjuração (cast bar)
+0x0140,C->S,22,CZ_ACTION_0x0140,22B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x0141,S->C,14,ZC_COUPLESTATUS,"14B (type, base, bonus)",Status & Buffs,PARCIAL,Atributos base + bônus
+0x0142,S->C,6,ZC_OPEN_EDITDLG,6B (npc_gid),Kafra & NPC/Comércio,NAO_USADO,Input numérico de NPC
+0x0143,C->S,10,CZ_INPUT_EDITDLG,<HII,Kafra & NPC/Comércio,NAO_USADO,Enviar número ao NPC
+0x0144,S->C,23,ZC_COMPASS,23B,Movimento & Teleporte,NAO_USADO,Marcador de bússola no minimapa
+0x0145,S->C,19,ZC_SHOW_IMAGE,19B,Kafra & NPC/Comércio,NAO_USADO,Exibir cutin/imagem de NPC
+0x0146,C->S,6,CZ_CLOSE_DIALOG,<HI (npc_gid),Kafra & NPC/Comércio,USADO,Fechar diálogo de NPC
+0x0147,S->C,39,ZC_AUTORUN_SKILL,39B,Combate & Skills,NAO_USADO,Skill automática (combo/proc)
+0x0148,S->C,8,ZC_RESURRECTION,"8B (aid, type)",Combate & Skills,NAO_USADO,Ressurreição recebida
+0x014A,S->C,6,ZC_ACK_GIVE_MANNER_POINT,6B,"Segurança, Players & Anti-Cheat",NAO_USADO,Confirmação de manner
+0x014B,S->C,27,ZC_NOTIFY_MANNER_POINT_GIVEN,27B,"Segurança, Players & Anti-Cheat",NAO_USADO,Notificação de manner
+0x014C,S->C,-1,ZC_MYGUILD_BASIC_INFO,-1 (var),"Segurança, Players & Anti-Cheat",NAO_USADO,Relações de aliança/hostilidade da guilda
+0x014D,C->S,2,CZ_GUILD_MSG_0x014D,2B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x014E,S->C,6,ZC_ACK_GUILD_MENUINTERFACE,6B,"Segurança, Players & Anti-Cheat",NAO_USADO,Permissões de menu da guilda
+0x014F,C->S,6,CZ_GUILD_MSG_0x014F,6B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0150,S->C,110,ZC_GUILD_MSG_0x0150,110B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0152,S->C,-1,ZC_GUILD_MSG_0x0152,-1B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0153,C->S,-1,CZ_GUILD_MSG_0x0153,-1B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0154,S->C,-1,ZC_GUILD_MSG_0x0154,-1B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0155,C->S,-1,CZ_GUILD_MSG_0x0155,-1B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0156,S->C,-1,ZC_GUILD_MSG_0x0156,-1B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0157,C->S,6,CZ_GUILD_MSG_0x0157,6B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0159,C->S,54,CZ_GUILD_MSG_0x0159,54B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x015A,S->C,66,ZC_GUILD_MSG_0x015A,66B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x015B,C->S,54,CZ_GUILD_MSG_0x015B,54B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x015D,C->S,42,CZ_GUILD_MSG_0x015D,42B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x015E,S->C,6,ZC_GUILD_MSG_0x015E,6B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x015F,S->C,42,ZC_GUILD_MSG_0x015F,42B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0160,S->C,-1,ZC_GUILD_MSG_0x0160,-1B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0161,C->S,-1,CZ_GUILD_MSG_0x0161,-1B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0162,S->C,-1,ZC_GUILD_MSG_0x0162,-1B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0163,S->C,-1,ZC_GUILD_MSG_0x0163,-1B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0164,S->C,-1,ZC_GUILD_MSG_0x0164,-1B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0165,C->S,30,CZ_GUILD_MSG_0x0165,30B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0166,S->C,-1,ZC_GUILD_MEMBER_LIST,-1 (var),"Segurança, Players & Anti-Cheat",NAO_USADO,Lista de membros da guilda
+0x0167,S->C,3,ZC_GUILD_MSG_0x0167,3B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0168,C->S,14,CZ_GUILD_MSG_0x0168,14B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0169,S->C,3,ZC_GUILD_MSG_0x0169,3B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x016A,S->C,30,ZC_GUILD_MSG_0x016A,30B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x016B,C->S,10,CZ_GUILD_MSG_0x016B,10B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x016C,S->C,43,ZC_GUILD_INFO2,43B,"Segurança, Players & Anti-Cheat",NAO_USADO,Informações básicas da guilda
+0x016D,S->C,14,ZC_GUILD_MEMBER_ONLINE,14B,"Segurança, Players & Anti-Cheat",NAO_USADO,Status online de membro da guilda
+0x016E,C->S,186,CZ_GUILD_MSG_0x016E,186B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x016F,S->C,182,ZC_GUILD_NOTICE,182B,"Segurança, Players & Anti-Cheat",NAO_USADO,Aviso da guilda (MOTD)
+0x0170,C->S,14,CZ_GUILD_MSG_0x0170,14B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0171,S->C,30,ZC_GUILD_MSG_0x0171,30B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0172,C->S,10,CZ_GUILD_MSG_0x0172,10B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0173,S->C,3,ZC_GUILD_MSG_0x0173,3B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0174,S->C,-1,ZC_GUILD_MSG_0x0174,-1B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0177,S->C,-1,ZC_ITEMIDENTIFY_LIST,-1 (var),Loot & Inventário,NAO_USADO,Lista de itens para identificar (Lupa)
+0x0178,C->S,4,CZ_GUILD_MSG_0x0178,4B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0179,S->C,5,ZC_ACK_ITEMIDENTIFY,5B,Loot & Inventário,NAO_USADO,Resultado de identificação de item
+0x017A,C->S,4,CZ_GUILD_MSG_0x017A,4B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x017B,S->C,-1,ZC_ITEMCOMPOSITION_LIST,-1 (var),Loot & Inventário,NAO_USADO,Lista de equipamentos para equipar carta
+0x017C,C->S,6,CZ_GUILD_MSG_0x017C,6B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x017D,S->C,7,ZC_ACK_ITEMCOMPOSITION,7B,Loot & Inventário,NAO_USADO,Resultado de equipar carta
+0x017F,S->C,-1,ZC_GUILD_CHAT,-1 (var),"Segurança, Players & Anti-Cheat",NAO_USADO,Chat da guilda
+0x0180,C->S,6,CZ_GUILD_MSG_0x0180,6B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0181,S->C,3,ZC_GUILD_MSG_0x0181,3B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0182,S->C,106,ZC_GUILD_MSG_0x0182,106B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0183,C->S,10,CZ_GUILD_MSG_0x0183,10B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0184,S->C,10,ZC_GUILD_MSG_0x0184,10B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0185,S->C,34,ZC_GUILD_MSG_0x0185,34B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0187,S->C,6,ZC_GUILD_MSG_0x0187,6B,"Segurança, Players & Anti-Cheat",PARCIAL,Operação de Guilda/Aliança
+0x0188,S->C,8,ZC_GUILD_MSG_0x0188,8B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x0189,S->C,4,ZC_GUILD_MSG_0x0189,4B,"Segurança, Players & Anti-Cheat",NAO_USADO,Operação de Guilda/Aliança
+0x018B,S->C,4,ZC_EVENT_0x018B,4B,Status & Buffs,NAO_USADO,Notificação S->C registrada em CGameMode::ProcessPacket
+0x018C,S->C,29,ZC_ACK_ITEMREFINING,8B,Loot & Inventário,NAO_USADO,Resultado de refino
+0x018D,S->C,-1,ZC_EVENT_0x018D,-1B,Status & Buffs,NAO_USADO,Notificação S->C registrada em CGameMode::ProcessPacket
+0x018E,C->S,18,CZ_ACTION_0x018E,18B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x018F,S->C,8,ZC_ACK_ADDITEM_TO_CART,3B,Loot & Inventário,NAO_USADO,Confirmação de item no carrinho
+0x0191,S->C,27,ZC_TALKBOX_CHATCONTENTS,86B,"Segurança, Players & Anti-Cheat",NAO_USADO,Conteúdo de talkbox de NPC/Skill
+0x0192,S->C,24,ZC_UPDATE_MAPINFO,24B,Movimento & Teleporte,NAO_USADO,Atualização de célula/mapa (ex: Ice Wall)
+0x0194,S->C,30,ZC_ACK_REQNAME_BYGID,30B,"Segurança, Players & Anti-Cheat",NAO_USADO,Nome por GID
+0x0195,S->C,102,ZC_ACK_REQNAMEALL,102B,"Segurança, Players & Anti-Cheat",USADO,"Nome, party, guilda e título"
+0x0196,S->C,9,ZC_MSG_STATE_CHANGE,"9B (status_id, aid, state)",Status & Buffs,USADO,Ativação/remoção de buff/debuff
+0x0197,C->S,4,CZ_ACTION_0x0197,4B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x0198,C->S,8,CZ_ACTION_0x0198,8B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x0199,S->C,4,ZC_MAPPROPERTY,4B (type),Movimento & Teleporte,NAO_USADO,Propriedade do mapa (PvP/GvG)
+0x019A,S->C,14,ZC_PVPRANK_INFO,14B,Combate & Skills,NAO_USADO,Ranking PvP
+0x019B,S->C,10,ZC_NOTIFY_EFFECT,"10B (aid, effect_id)",Combate & Skills,PARCIAL,Efeito visual no personagem
+0x019D,C->S,6,CZ_PET_SYSTEM_0x019D,6B,Loot & Inventário,NAO_USADO,Sistema de Pet / Criação
+0x019E,S->C,2,ZC_START_CAPTURE,2B,Kafra & NPC/Comércio,NAO_USADO,Janela de captura de pet
+0x019F,C->S,6,CZ_PET_SYSTEM_0x019F,6B,Loot & Inventário,NAO_USADO,Sistema de Pet / Criação
+0x01A0,S->C,3,ZC_TRYCAPTURE_MONSTER,3B,Kafra & NPC/Comércio,NAO_USADO,Resultado de captura de pet
+0x01A1,C->S,3,CZ_PET_SYSTEM_0x01A1,3B,Loot & Inventário,NAO_USADO,Sistema de Pet / Criação
+0x01A2,S->C,37,ZC_PROPERTY_PET,35B,Status & Buffs,NAO_USADO,Status e fome do pet
+0x01A3,S->C,7,ZC_FEED_PET,5B,Loot & Inventário,NAO_USADO,Resultado de alimentar pet
+0x01A4,S->C,11,ZC_CHANGESTATE_PET,11B,Status & Buffs,NAO_USADO,Mudança de estado do pet
+0x01A5,C->S,26,CZ_PET_SYSTEM_0x01A5,26B,Loot & Inventário,NAO_USADO,Sistema de Pet / Criação
+0x01A6,S->C,-1,ZC_PETEGG_LIST,-1 (var),Loot & Inventário,NAO_USADO,Lista de ovos de pet para chocar
+0x01A7,C->S,4,CZ_PET_SYSTEM_0x01A7,4B,Loot & Inventário,NAO_USADO,Sistema de Pet / Criação
+0x01A8,C->S,4,CZ_PET_SYSTEM_0x01A8,4B,Loot & Inventário,NAO_USADO,Sistema de Pet / Criação
+0x01AA,S->C,10,ZC_PET_ACT,10B,Status & Buffs,NAO_USADO,Ação/fala do pet
+0x01AB,S->C,12,ZC_PAR_CHANGE_USER,12B,Status & Buffs,NAO_USADO,Parâmetro de outro usuário
+0x01AC,S->C,7,ZC_SKILL_UPDATE,7B,Combate & Skills,PARCIAL,Atualização de skill
+0x01AD,S->C,-1,ZC_MAKINGARROW_LIST,-1 (var),Loot & Inventário,NAO_USADO,Lista de fabricação de flechas
+0x01AE,C->S,6,CZ_PET_SYSTEM_0x01AE,6B,Loot & Inventário,NAO_USADO,Sistema de Pet / Criação
+0x01AF,C->S,4,CZ_PET_SYSTEM_0x01AF,4B,Loot & Inventário,NAO_USADO,Sistema de Pet / Criação
+0x01B0,S->C,11,ZC_NPCSPRITE_CHANGE,"16B (gid, type, val)",Kafra & NPC/Comércio,PARCIAL,Mudança de sprite de NPC/mob
+0x01B1,S->C,7,ZC_SHOWDIGIT,7B,Combate & Skills,NAO_USADO,Exibição numérica/timer
+0x01B2,C->S,-1,CZ_ACTION_0x01B2,-1B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x01B3,S->C,67,ZC_SHOW_IMAGE2,67B,Kafra & NPC/Comércio,NAO_USADO,Exibir imagem/cutin moderna
+0x01B4,S->C,12,ZC_CHANGE_GUILD,12B,"Segurança, Players & Anti-Cheat",NAO_USADO,Atualização de emblema/guilda
+0x01B6,S->C,114,ZC_GUILD_INFO,114B,"Segurança, Players & Anti-Cheat",NAO_USADO,Informações detalhadas da guilda
+0x01B9,S->C,6,ZC_DISPEL,6B (aid),Combate & Skills,NAO_USADO,Cancelamento de cast
+0x01BB,C->S,26,CZ_ACTION_0x01BB,26B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x01BD,C->S,26,CZ_ACTION_0x01BD,26B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x01C0,C->S,2,CZ_ACTION_0x01C0,2B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x01C1,S->C,14,ZC_REPLY_REMAINTIME,14B,"Segurança, Players & Anti-Cheat",NAO_USADO,Tempo restante de conta
+0x01C2,S->C,10,ZC_EVENT_0x01C2,10B,Status & Buffs,NAO_USADO,Notificação S->C registrada em CGameMode::ProcessPacket
+0x01C3,S->C,-1,ZC_BROADCAST2,-1 (var),"Segurança, Players & Anti-Cheat",NAO_USADO,Broadcast colorido/GM
+0x01C4,S->C,32,ZC_ADD_ITEM_TO_STORE2,22B,Kafra & NPC/Comércio,PARCIAL,Item depositado no armazém (legado)
+0x01C5,S->C,32,ZC_ADD_ITEM_TO_CART2,22B,Loot & Inventário,NAO_USADO,Item adicionado ao carrinho (legado)
+0x01C7,S->C,2,ZC_EVENT_0x01C7,2B,Status & Buffs,NAO_USADO,Notificação S->C registrada em CGameMode::ProcessPacket
+0x01C8,S->C,15,ZC_USE_ITEM_ACK2,"13B (index, item_id, aid, count, res)",Loot & Inventário,PARCIAL,Confirmação de uso de consumível
+0x01C9,S->C,97,ZC_SKILL_ENTRY2,97B,Combate & Skills,NAO_USADO,Skill de chão com texto (graffiti)
+0x01CC,S->C,9,ZC_EVENT_0x01CC,9B,Status & Buffs,NAO_USADO,Notificação S->C registrada em CGameMode::ProcessPacket
+0x01CD,S->C,30,ZC_AUTOSPELLLIST,30B,Combate & Skills,NAO_USADO,Lista de desejos (AutoSpell)
+0x01CE,C->S,6,CZ_ACTION_0x01CE,6B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x01CF,S->C,28,ZC_DEVOTIONLIST,28B,Combate & Skills,NAO_USADO,Lista de alvos de Redenção
+0x01D0,S->C,8,ZC_SPIRITS,"8B (aid@2:u32, count@6:u16)",Combate & Skills,PARCIAL,Contagem de esferas espirituais/moedas
+0x01D1,S->C,14,ZC_BLADESTOP,14B,Combate & Skills,NAO_USADO,Status de Zen/Disparo/BladeStop
+0x01D2,S->C,10,ZC_COMBODELAY,10B,Combate & Skills,NAO_USADO,Janela de tempo de combo (Monge)
+0x01D3,S->C,35,ZC_SOUND,35B,Kafra & NPC/Comércio,NAO_USADO,Tocar efeito sonoro do servidor
+0x01D4,S->C,6,ZC_OPEN_EDITDLGSTR,6B (npc_gid),Kafra & NPC/Comércio,USADO,Input de texto de NPC
+0x01D6,S->C,4,ZC_NOTIFY_MAPPROPERTY2,4B,Movimento & Teleporte,NAO_USADO,Propriedade estendida de mapa
+0x01D7,S->C,15,ZC_SPRITE_CHANGE2,"11B (aid, type, val1, val2)",Status & Buffs,NAO_USADO,Mudança de equip visual 2
+0x01D8,S->C,58,ZC_NOTIFY_STANDENTRY2,54B,"Segurança, Players & Anti-Cheat",NAO_USADO,Entidade parada v2
+0x01D9,S->C,57,ZC_NOTIFY_NEWENTRY2,53B,"Segurança, Players & Anti-Cheat",NAO_USADO,Nova entidade v2
+0x01DA,S->C,64,ZC_NOTIFY_MOVEENTRY2,60B,"Segurança, Players & Anti-Cheat",NAO_USADO,Entidade em movimento v2
+0x01DE,S->C,33,ZC_NOTIFY_SKILL2,"33B (skill_id, src, dst, tick, dmg32)",Combate & Skills,USADO,Dano de skill 32-bit
+0x01E0,S->C,30,ZC_ACK_ACCOUNTNAME3,30B,"Segurança, Players & Anti-Cheat",NAO_USADO,Nome de conta
+0x01E1,S->C,8,ZC_SPIRITS2,8B,Combate & Skills,NAO_USADO,Esferas espirituais v2
+0x01E2,S->C,34,ZC_REQ_COUPLE,34B,"Segurança, Players & Anti-Cheat",NAO_USADO,Pedido de casamento
+0x01E3,C->S,14,CZ_ACTION_0x01E3,14B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x01E4,S->C,2,ZC_START_COUPLE,2B,"Segurança, Players & Anti-Cheat",NAO_USADO,Início de cerimônia
+0x01E5,C->S,6,CZ_ACK_REQ_COUPLE,<HI,"Segurança, Players & Anti-Cheat",NAO_USADO,Resposta a pedido de casamento
+0x01E6,S->C,26,ZC_COUPLENAME,26B,"Segurança, Players & Anti-Cheat",NAO_USADO,Nome do cônjuge
+0x01E7,C->S,2,CZ_ACTION_0x01E7,2B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x01E8,C->S,28,CZ_ACTION_0x01E8,28B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x01E9,S->C,81,ZC_ADD_MEMBER_TO_GROUP2,81B,"Segurança, Players & Anti-Cheat",NAO_USADO,Novo membro de grupo v2
+0x01EA,S->C,6,ZC_CONGRATULATION,6B,Status & Buffs,NAO_USADO,Efeito de nível/congratulação
+0x01EB,S->C,10,ZC_NOTIFY_POSITION_TO_GUILDM,10B,Movimento & Teleporte,NAO_USADO,Posição de membro da guilda
+0x01EC,S->C,26,ZC_GUILD_MEMBER_MAP_CHANGE,26B,Movimento & Teleporte,NAO_USADO,Mudança de mapa de membro da guilda
+0x01ED,C->S,2,CZ_ACTION_0x01ED,2B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x01EE,S->C,-1,ZC_NORMAL_ITEMLIST2,-1 (var),Loot & Inventário,NAO_USADO,Lista de itens (legado v2)
+0x01EF,S->C,-1,ZC_CART_NORMAL_ITEMLIST2,-1 (var),Loot & Inventário,NAO_USADO,Itens do carrinho v2
+0x01F0,S->C,-1,ZC_STORE_NORMAL_ITEMLIST2,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Itens do armazém v2
+0x01F2,S->C,20,ZC_NOTIFY_EFFECT2,20B,Combate & Skills,NAO_USADO,Efeito visual estendido
+0x01F3,S->C,10,ZC_EVENT_0x01F3,10B,Status & Buffs,NAO_USADO,Notificação S->C registrada em CGameMode::ProcessPacket
+0x01F4,S->C,32,ZC_REQ_EXCHANGE_ITEM2,32B,Kafra & NPC/Comércio,PARCIAL,Convite de troca com nível base
+0x01F5,S->C,9,ZC_ACK_EXCHANGE_ITEM2,9B,Kafra & NPC/Comércio,NAO_USADO,Ack de troca v2
+0x01F6,S->C,34,ZC_REQ_BABY,34B,"Segurança, Players & Anti-Cheat",NAO_USADO,Pedido de adoção
+0x01F7,C->S,14,CZ_ACTION_0x01F7,14B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x01F8,S->C,2,ZC_START_BABY,2B,"Segurança, Players & Anti-Cheat",NAO_USADO,Início de adoção
+0x01F9,C->S,6,CZ_ACK_REQ_BABY,<HI,"Segurança, Players & Anti-Cheat",NAO_USADO,Resposta a pedido de adoção
+0x01FC,S->C,-1,ZC_REPAIRITEMLIST,-1 (var),Loot & Inventário,NAO_USADO,Lista de itens quebrados para reparar
+0x01FE,S->C,5,ZC_ACK_ITEMREPAIR,5B,Loot & Inventário,NAO_USADO,Resultado de reparo de item
+0x01FF,S->C,10,ZC_HIGHJUMP,10B,Movimento & Teleporte,PARCIAL,Salto/High Jump (Taekwon)
+0x0201,S->C,-1,ZC_FRIENDS_LIST,-1 (var),"Segurança, Players & Anti-Cheat",PARCIAL,Lista de amigos
+0x0203,C->S,10,CZ_ACTION_0x0203,10B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x0205,S->C,26,ZC_DIVORCE,26B,"Segurança, Players & Anti-Cheat",PARCIAL,Notificação de divórcio
+0x0206,S->C,35,ZC_FRIENDS_STATE,11B,"Segurança, Players & Anti-Cheat",NAO_USADO,Estado online/offline de amigo
+0x0207,S->C,34,ZC_REQ_ADD_FRIEND,34B,"Segurança, Players & Anti-Cheat",PARCIAL,Pedido de amizade recebido
+0x0209,S->C,36,ZC_ADD_FRIENDS_LIST,36B,"Segurança, Players & Anti-Cheat",NAO_USADO,Amigo adicionado
+0x020A,S->C,10,ZC_DELETE_FRIENDS_LIST,10B,"Segurança, Players & Anti-Cheat",NAO_USADO,Amigo removido
+0x020E,S->C,32,ZC_STARSKILL,32B,Combate & Skills,NAO_USADO,Habilidade de Mestre Taekwon (Oposição)
+0x0212,C->S,26,CZ_ACTION_0x0212,26B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x0213,C->S,26,CZ_ACTION_0x0213,26B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x0214,S->C,42,ZC_EVENT_0x0214,42B,Status & Buffs,NAO_USADO,Notificação S->C registrada em CGameMode::ProcessPacket
+0x0215,S->C,6,ZC_NOTIFY_WEAPONITEMLIST,-1 (var),Combate & Skills,NAO_USADO,Forja/Refino
+0x0216,S->C,6,ZC_ACK_WEAPONREFINE,6B,Combate & Skills,NAO_USADO,Ack de forja
+0x0221,S->C,-1,ZC_NOTIFY_CRAZYKILLER,-1 (var),"Segurança, Players & Anti-Cheat",NAO_USADO,Lista de PK/Crazy Killer
+0x0222,C->S,6,CZ_ACTION_0x0222,6B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x0223,S->C,10,ZC_NOTIFY_WEAPONITEMLIST_2,8B,Loot & Inventário,NAO_USADO,Aviso de item
+0x0227,S->C,18,ZC_GAME_GUARD,18B,"Segurança, Players & Anti-Cheat",NAO_USADO,Desafio GameGuard clássico
+0x0229,S->C,15,ZC_STATE_CHANGE2,"15B (aid, body, health, effect32)",Status & Buffs,PARCIAL,Estado visual com effectState 32-bit
+0x022A,S->C,62,ZC_NOTIFY_STANDENTRY3,58B,"Segurança, Players & Anti-Cheat",PARCIAL,Entidade parada v3
+0x022B,S->C,61,ZC_NOTIFY_NEWENTRY3,57B,"Segurança, Players & Anti-Cheat",PARCIAL,Nova entidade v3
+0x022C,S->C,69,ZC_NOTIFY_MOVEENTRY3,65B,"Segurança, Players & Anti-Cheat",USADO,Entidade em movimento v3
+0x022E,S->C,73,ZC_PROPERTY_HOMUN,71B,Status & Buffs,NAO_USADO,Status completo do Homunculus
+0x022F,S->C,7,ZC_FEED_HOMUN,5B,Loot & Inventário,NAO_USADO,Resultado de alimentar Homunculus
+0x0230,S->C,12,ZC_CHANGESTATE_HOMUN,12B,Status & Buffs,NAO_USADO,Estado do Homunculus
+0x0231,C->S,26,CZ_HOMUN_SYSTEM_0x0231,26B,Combate & Skills,NAO_USADO,Sistema de Homunculus
+0x0235,S->C,-1,ZC_HO_SKILLINFO_LIST,-1 (var),Combate & Skills,NAO_USADO,Skills do Homunculus
+0x0239,S->C,11,ZC_HO_PAR_CHANGE,11B,Status & Buffs,NAO_USADO,Atributos do Homunculus
+0x023A,S->C,4,ZC_REQ_STORE_PASSWORD,4B (type),Kafra & NPC/Comércio,USADO,Solicitação de senha Kafra
+0x023B,C->S,36,CZ_ACK_STORE_PASSWORD,<HH16s16s,Kafra & NPC/Comércio,USADO,Enviar senha/PIN do armazém Kafra
+0x023C,S->C,6,ZC_RESULT_STORE_PASSWORD,"6B (type, result)",Kafra & NPC/Comércio,USADO,Resultado de validação de senha Kafra
+0x023F,C->S,2,CZ_MAIL_AUCTION_0x023F,2B,Kafra & NPC/Comércio,NAO_USADO,Correio antigo / Leilão
+0x0244,C->S,6,CZ_MAIL_AUCTION_0x0244,6B,Kafra & NPC/Comércio,NAO_USADO,Correio antigo / Leilão
+0x0246,C->S,4,CZ_MAIL_AUCTION_0x0246,4B,Kafra & NPC/Comércio,NAO_USADO,Correio antigo / Leilão
+0x0253,S->C,3,ZC_MAIL_AUCTION_0x0253,3B,Kafra & NPC/Comércio,NAO_USADO,Correio antigo / Leilão
+0x0254,C->S,3,CZ_MAIL_AUCTION_0x0254,3B,Kafra & NPC/Comércio,NAO_USADO,Correio antigo / Leilão
+0x025A,S->C,-1,ZC_MAIL_AUCTION_0x025A,-1B,Kafra & NPC/Comércio,NAO_USADO,Correio antigo / Leilão
+0x025B,C->S,8,CZ_MAIL_AUCTION_0x025B,8B,Kafra & NPC/Comércio,NAO_USADO,Correio antigo / Leilão
+0x0273,C->S,30,CZ_MAIL_AUCTION_0x0273,30B,Kafra & NPC/Comércio,NAO_USADO,Correio antigo / Leilão
+0x0279,C->S,2,CZ_MAIL_AUCTION_0x0279,2B,Kafra & NPC/Comércio,NAO_USADO,Correio antigo / Leilão
+0x027A,S->C,-1,ZC_MAIL_RECEIVE,6B,Kafra & NPC/Comércio,NAO_USADO,Notificação de novo correio
+0x027B,S->C,14,ZC_MAIL_AUCTION_0x027B,14B,Kafra & NPC/Comércio,NAO_USADO,Correio antigo / Leilão
+0x0283,S->C,6,ZC_AID,6B (aid),Movimento & Teleporte,USADO,Account ID confirmado no map-server
+0x0284,S->C,14,ZC_NOTIFY_EFFECT3,14B,Combate & Skills,NAO_USADO,Efeito visual v3
+0x0287,S->C,-1,ZC_NPC_MARKET_OPEN,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Cash/Market NPC
+0x0288,C->S,-1,CZ_ACTION_0x0288,-1B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x0289,S->C,12,ZC_PC_CASH_POINT_ITEMLIST,12B,Kafra & NPC/Comércio,NAO_USADO,Pontos de Cash
+0x028A,S->C,18,ZC_NPC_SHOWEFST_UPDATE,18B,Status & Buffs,PARCIAL,Efeito de status de NPC
+0x0291,S->C,4,ZC_MSG,4B (msg_id),Status & Buffs,PARCIAL,Mensagem do sistema por ID
+0x0292,C->S,2,CZ_ACTION_0x0292,2B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x0293,S->C,70,ZC_BOSS_INFO,70B,Combate & Skills,NAO_USADO,Radar de MVP/Boss (Convex Mirror)
+0x0294,S->C,10,ZC_READ_BOOK,10B,Kafra & NPC/Comércio,NAO_USADO,Leitura de livro
+0x0295,S->C,-1,ZC_EQUIP_ITEMLIST3,-1 (var),Loot & Inventário,PARCIAL,Lista de equipamentos v3
+0x0296,S->C,-1,ZC_CART_EQUIP_ITEMLIST3,-1 (var),Loot & Inventário,NAO_USADO,Equipamentos do carrinho v3
+0x0297,S->C,-1,ZC_STORE_EQUIP_ITEMLIST3,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Equipamentos do armazém v3
+0x0298,S->C,10,ZC_CONSUME_SPECIAL_ITEM,8B,Loot & Inventário,NAO_USADO,Item especial com tempo
+0x0299,S->C,8,ZC_EFFECT_OVERLAY,6B,Status & Buffs,NAO_USADO,Overlay visual
+0x029A,S->C,37,ZC_ITEM_PICKUP_ACK2,27B,Loot & Inventário,PARCIAL,Ack de coleta v2
+0x029B,S->C,80,ZC_MER_INIT,72B,Status & Buffs,NAO_USADO,Status do Assistente (Mercenary)
+0x029D,S->C,-1,ZC_MER_SKILLINFO_LIST,-1 (var),Combate & Skills,NAO_USADO,Skills do Assistente
+0x029E,S->C,11,ZC_MER_SKILLINFO_UPDATE,11B,Combate & Skills,NAO_USADO,Atualização de skill do Assistente
+0x029F,C->S,3,CZ_MERCENARY_0x029F,3B,Combate & Skills,NAO_USADO,Sistema de Assistente (Mercenary)
+0x02A2,S->C,8,ZC_MER_PAR_CHANGE,8B,Status & Buffs,NAO_USADO,Atributos do Assistente
+0x02AA,S->C,4,ZC_REQ_CASH_PASSWORD,4B,Kafra & NPC/Comércio,NAO_USADO,Senha da loja Cash
+0x02AB,C->S,36,CZ_ACTION_0x02AB,36B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x02AC,S->C,6,ZC_RESULT_CASH_PASSWORD,6B,Kafra & NPC/Comércio,NAO_USADO,Resultado senha Cash
+0x02B4,S->C,6,ZC_DEL_QUEST,6B (quest_id),Kafra & NPC/Comércio,NAO_USADO,Quest removida/concluída
+0x02B7,S->C,7,ZC_ACTIVE_QUEST,"7B (quest_id, active)",Kafra & NPC/Comércio,NAO_USADO,Ativar/desativar rastreamento de Quest
+0x02B8,S->C,32,ZC_ITEM_PICKUP_PARTY,22B,Loot & Inventário,NAO_USADO,Notificação de item coletado pelo grupo
+0x02BB,S->C,8,ZC_QUEST_HOTKEY_0x02BB,8B,Kafra & NPC/Comércio,NAO_USADO,Sistema de Quests / Atalhos
+0x02C1,S->C,-1,ZC_NPC_CHAT,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Chat colorido de NPC/Sistema
+0x02C2,S->C,-1,ZC_FORMATSTRING_MSG,-1 (var),Status & Buffs,NAO_USADO,Mensagem formatada do sistema
+0x02C4,C->S,26,CZ_BG_MEMORIAL_0x02C4,26B,Movimento & Teleporte,NAO_USADO,Instâncias / Battlegrounds / Grupo
+0x02C5,S->C,30,ZC_PARTY_JOIN_REQ_ACK,30B,"Segurança, Players & Anti-Cheat",NAO_USADO,Resposta de convite de grupo v2
+0x02C6,S->C,30,ZC_PARTY_JOIN_REQ,30B,"Segurança, Players & Anti-Cheat",PARCIAL,Convite de grupo v2
+0x02C7,C->S,7,CZ_BG_MEMORIAL_0x02C7,7B,Movimento & Teleporte,NAO_USADO,Instâncias / Battlegrounds / Grupo
+0x02C9,S->C,3,ZC_PARTY_CONFIG,3B,"Segurança, Players & Anti-Cheat",PARCIAL,Configuração de convite de grupo
+0x02CB,S->C,65,ZC_MEMORIALDUNGEON_SUBSCRIPTION_INFO,65B,Movimento & Teleporte,NAO_USADO,Fila de Memorial Dungeon (Instância)
+0x02CC,S->C,4,ZC_MEMORIALDUNGEON_SUBSCRIPTION_NOTIFY,6B,Movimento & Teleporte,NAO_USADO,Posição na fila de Instância
+0x02CD,S->C,71,ZC_MEMORIALDUNGEON_INFO,71B,Movimento & Teleporte,NAO_USADO,Tempo/status da Instância
+0x02CE,S->C,10,ZC_MEMORIALDUNGEON_NOTIFY,10B,Movimento & Teleporte,NAO_USADO,Notificação da Instância
+0x02CF,C->S,6,CZ_BG_MEMORIAL_0x02CF,6B,Movimento & Teleporte,NAO_USADO,Instâncias / Battlegrounds / Grupo
+0x02D0,S->C,-1,ZC_EQUIPMENT_ITEMLIST3,-1 (var),Loot & Inventário,NAO_USADO,Lista de equipamentos
+0x02D1,S->C,-1,ZC_CART_EQUIPMENT_ITEMLIST3,-1 (var),Loot & Inventário,NAO_USADO,Equipamentos do carrinho
+0x02D2,S->C,-1,ZC_STORE_EQUIPMENT_ITEMLIST3,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Equipamentos do armazém
+0x02D3,S->C,4,ZC_BG_MEMORIAL_0x02D3,4B,Movimento & Teleporte,NAO_USADO,Instâncias / Battlegrounds / Grupo
+0x02D4,S->C,39,ZC_ITEM_PICKUP_ACK3,29B,Loot & Inventário,PARCIAL,Ack de coleta v3
+0x02D5,S->C,2,ZC_ISVR_DISCONNECT,2B,Movimento & Teleporte,NAO_USADO,Desconexão de servidor de instância
+0x02D6,C->S,6,CZ_BG_MEMORIAL_0x02D6,6B,Movimento & Teleporte,NAO_USADO,Instâncias / Battlegrounds / Grupo
+0x02D7,S->C,-1,ZC_EQUIPWIN_OTHER,-1 (var),"Segurança, Players & Anti-Cheat",NAO_USADO,Janela de equipamentos de outro player
+0x02D8,C->S,10,CZ_BG_MEMORIAL_0x02D8,10B,Movimento & Teleporte,NAO_USADO,Instâncias / Battlegrounds / Grupo
+0x02D9,S->C,10,ZC_CONFIG,"10B (type, value)",Status & Buffs,NAO_USADO,Configurações do cliente no servidor
+0x02DA,S->C,3,ZC_CONFIG_NOTIFY,4B,Status & Buffs,NAO_USADO,Notificação de config
+0x02DC,S->C,-1,ZC_BATTLEFIELD_CHAT,-1 (var),"Segurança, Players & Anti-Cheat",NAO_USADO,Chat de Battleground
+0x02DD,S->C,32,ZC_BATTLEFIELD_NOTIFY_CAMPINFO,32B,"Segurança, Players & Anti-Cheat",NAO_USADO,Info de time BG
+0x02DE,S->C,6,ZC_BATTLEFIELD_NOTIFY_POINT,6B,Combate & Skills,NAO_USADO,Placar BG
+0x02DF,S->C,36,ZC_BATTLEFIELD_NOTIFY_POSITION,36B,Movimento & Teleporte,NAO_USADO,Posição no BG
+0x02E0,S->C,34,ZC_BATTLEFIELD_NOTIFY_HP,34B,Status & Buffs,NAO_USADO,HP de aliados no BG
+0x02E1,S->C,33,ZC_NOTIFY_ACT2,"33B (src, dst, dmg32, div, type)",Combate & Skills,USADO,Notificação de dano/ataque 32-bit
+0x02E8,S->C,-1,ZC_NORMAL_ITEMLIST3,-1 (var),Loot & Inventário,NAO_USADO,Inventário normal v3
+0x02E9,S->C,-1,ZC_CART_NORMAL_ITEMLIST3,-1 (var),Loot & Inventário,NAO_USADO,Carrinho normal v3
+0x02EA,S->C,-1,ZC_STORE_NORMAL_ITEMLIST3,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Armazém normal v3
+0x02EB,S->C,13,ZC_ACCEPT_ENTER2,"13B (tick, 3B_pos, xSize, ySize, font)",Movimento & Teleporte,USADO,Confirmação de entrada/teleporte
+0x02EC,S->C,-1,ZC_NOTIFY_MOVEENTRY4,67B,"Segurança, Players & Anti-Cheat",PARCIAL,Entidade em movimento v4
+0x02ED,S->C,-1,ZC_NOTIFY_NEWENTRY4,59B,"Segurança, Players & Anti-Cheat",PARCIAL,Nova entidade v4
+0x02EE,S->C,-1,ZC_NOTIFY_STANDENTRY4,60B,"Segurança, Players & Anti-Cheat",PARCIAL,Entidade parada v4
+0x02EF,S->C,8,ZC_NOTIFY_FONT,"8B (aid, font)","Segurança, Players & Anti-Cheat",NAO_USADO,Fonte/cor do nome da entidade
+0x02F0,S->C,10,ZC_PROGRESS,"10B (color, time)",Kafra & NPC/Comércio,NAO_USADO,Barra de progresso (cast de coleta/quest)
+0x02F2,S->C,2,ZC_PROGRESS_CANCEL,2B,Kafra & NPC/Comércio,NAO_USADO,Cancelamento da barra de progresso
+0x0305,C->S,14,CZ_CLIENT_VERSION,14B,"Segurança, Players & Anti-Cheat",NAO_USADO,Versão/checksum do cliente
+0x035F,C->S,5,CZ_REQUEST_MOVE2,<H3s,Movimento & Teleporte,USADO,"Caminhar para célula (x, y)"
+0x0360,C->S,6,CZ_REQUEST_TIME2,<HI,"Segurança, Players & Anti-Cheat",USADO,Keep-alive periódico C->S
+0x0361,C->S,5,CZ_ACTION_0x0361,5B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x0362,C->S,6,CZ_ITEM_PICKUP2,<HI,Loot & Inventário,USADO,Pegar item do chão
+0x0364,C->S,8,CZ_MOVE_ITEM_FROM_BODY_TO_STORE,<HHI,Kafra & NPC/Comércio,USADO,Depositar item no armazém
+0x0365,C->S,8,CZ_MOVE_ITEM_FROM_STORE_TO_BODY,<HHI,Kafra & NPC/Comércio,NAO_USADO,Retirar item do armazém
+0x0367,C->S,31,CZ_USE_SKILL_TOGROUND_WITHTALKBOX,<HHHHH80s,Combate & Skills,NAO_USADO,Skill de solo com texto
+0x0368,C->S,6,CZ_REQNAME2,<HI,"Segurança, Players & Anti-Cheat",USADO,Solicitar nome de entidade
+0x0436,C->S,23,CZ_ENTER2,<HIIIIB,Movimento & Teleporte,USADO,Login inicial no map-server
+0x0437,C->S,7,CZ_REQUEST_ACT2,<HIB,Combate & Skills,USADO,Ataque básico / sentar / levantar
+0x0438,C->S,10,CZ_USE_SKILL2,<HHHI,Combate & Skills,USADO,Usar skill alvo-direcionado
+0x043D,S->C,8,ZC_SKILL_POSTDELAY,"8B (skill_id, delay_ms)",Combate & Skills,USADO,After-cast delay de skill
+0x043E,S->C,-1,ZC_SKILL_POSTDELAY_LIST,-1 (var),Combate & Skills,NAO_USADO,Lista de delays ativos
+0x043F,S->C,25,ZC_MSG_STATE_CHANGE2,"25B (status_id, aid, state, remain_ms)",Status & Buffs,USADO,Buff/debuff com duração restante
+0x0440,S->C,10,ZC_MILLENNIUMSHIELD,10B,Status & Buffs,NAO_USADO,Escudos Milenares / Runas
+0x0441,S->C,4,ZC_SKILLINFO_DELETE,4B (skill_id),Combate & Skills,NAO_USADO,Remover skill da árvore
+0x0442,S->C,-1,ZC_SKILL_SELECT_REQUEST,-1 (var),Combate & Skills,NAO_USADO,Seleção de skill (ex: Plágio/Mimetismo)
+0x0443,C->S,8,CZ_ACTION_0x0443,8B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x0446,S->C,14,ZC_QUEST_NOTIFY_EFFECT,14B,Kafra & NPC/Comércio,PARCIAL,Ícone de quest no minimapa/NPC
+0x07D8,S->C,8,ZC_PARTY_CONFIG_2,8B,"Segurança, Players & Anti-Cheat",NAO_USADO,Status de config de grupo
+0x07DA,C->S,6,CZ_PARTY_LEADER,<HI,"Segurança, Players & Anti-Cheat",NAO_USADO,Passar liderança do grupo
+0x07DB,S->C,8,ZC_HO_PAR_CHANGE2,8B,Status & Buffs,NAO_USADO,Atributos Homunculus v2
+0x07DD,S->C,54,ZC_EVENT_0x07DD,54B,Status & Buffs,NAO_USADO,Notificação S->C registrada em CGameMode::ProcessPacket
+0x07E1,S->C,15,ZC_SKILLINFO_UPDATE2,15B,Combate & Skills,NAO_USADO,Atualização de skill v2
+0x07E2,S->C,8,ZC_MSG_VALUE,8B,Status & Buffs,NAO_USADO,Mensagem com valor numérico
+0x07E3,S->C,6,ZC_ITEMLISTWIN_OPEN,6B,Loot & Inventário,NAO_USADO,Abrir janela de lista de itens
+0x07E6,S->C,8,ZC_SKILL_MSG,8B,Combate & Skills,NAO_USADO,Mensagem de skill
+0x07F5,C->S,6,CZ_ACTION_0x07F5,6B,Kafra & NPC/Comércio,NAO_USADO,Requisição C->S registrada em CGameMode::SendMsg
+0x07F6,S->C,14,ZC_EVENT_0x07F6,14B,Status & Buffs,NAO_USADO,Notificação S->C registrada em CGameMode::ProcessPacket
+0x07F7,S->C,-1,ZC_NOTIFY_MOVEENTRY7,-1 (var),"Segurança, Players & Anti-Cheat",PARCIAL,Entidade em movimento v7
+0x07F8,S->C,-1,ZC_NOTIFY_NEWENTRY7,-1 (var),"Segurança, Players & Anti-Cheat",PARCIAL,Nova entidade v7
+0x07F9,S->C,-1,ZC_NOTIFY_STANDENTRY7,-1 (var),"Segurança, Players & Anti-Cheat",PARCIAL,Entidade parada v7
+0x07FA,S->C,8,ZC_DELETE_ITEM_FROM_BODY,"8B (del_type, index, count)",Loot & Inventário,USADO,Item consumido/removido
+0x07FB,S->C,25,ZC_USESKILL_ACK2,"25B (src, dst, x, y, skill_id, cast_ms)",Combate & Skills,USADO,Início de conjuração v2
+0x07FC,S->C,10,ZC_CHANGE_GROUP_MASTER,10B,"Segurança, Players & Anti-Cheat",NAO_USADO,Novo líder de grupo
+0x07FD,S->C,-1,ZC_EVENT_0x07FD,-1B,Status & Buffs,NAO_USADO,Notificação S->C registrada em CGameMode::ProcessPacket
+0x07FE,S->C,26,ZC_PLAY_NPC_BGM,26B,Kafra & NPC/Comércio,NAO_USADO,Música de NPC
+0x0800,S->C,-1,ZC_PC_PURCHASE_ITEMLIST_FROMMC2,-1 (var),Kafra & NPC/Comércio,PARCIAL,Itens de vending v2
+0x0803,S->C,4,ZC_PARTY_BOOKING_ACK_REGISTER,4B,"Segurança, Players & Anti-Cheat",NAO_USADO,Booking de grupo
+0x0805,S->C,-1,ZC_PARTY_BOOKING_ACK_SEARCH,-1 (var),"Segurança, Players & Anti-Cheat",NAO_USADO,Busca de grupo
+0x0807,S->C,4,ZC_PARTY_BOOKING_ACK_DELETE,4B,"Segurança, Players & Anti-Cheat",NAO_USADO,Remover booking
+0x0809,S->C,50,ZC_PARTY_BOOKING_NOTIFY_INSERT,50B,"Segurança, Players & Anti-Cheat",NAO_USADO,Novo booking
+0x080A,S->C,18,ZC_PARTY_BOOKING_NOTIFY_UPDATE,18B,"Segurança, Players & Anti-Cheat",NAO_USADO,Atualização booking
+0x080B,S->C,6,ZC_PARTY_BOOKING_NOTIFY_DELETE,6B,"Segurança, Players & Anti-Cheat",NAO_USADO,Remoção booking
+0x080E,S->C,14,ZC_NOTIFY_HP_TO_GROUPM_R2,14B,Status & Buffs,NAO_USADO,HP 32-bit de membro do grupo
+0x080F,S->C,30,ZC_ADD_EXCHANGE_ITEM2,20B,Kafra & NPC/Comércio,NAO_USADO,Item na troca v2
+0x0810,S->C,3,ZC_OPEN_BUYING_STORE,3B,Kafra & NPC/Comércio,NAO_USADO,Abrir loja de compra (Buying Store)
+0x0811,C->S,-1,CZ_REQ_OPEN_BUYING_STORE,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Criar loja de compra
+0x0812,S->C,8,ZC_FAILED_OPEN_BUYING_STORE_TO_BUYER,4B,Kafra & NPC/Comércio,NAO_USADO,Falha ao abrir Buying Store
+0x0813,S->C,-1,ZC_MYITEMLIST_BUYING_STORE,-1 (var),Kafra & NPC/Comércio,PARCIAL,Minha lista de Buying Store
+0x0814,S->C,86,ZC_BUYING_STORE_ENTRY,86B,Kafra & NPC/Comércio,NAO_USADO,Placa de Buying Store no chão
+0x0815,C->S,2,CZ_REQ_CLOSE_BUYING_STORE,<H,Kafra & NPC/Comércio,NAO_USADO,Fechar Buying Store
+0x0816,S->C,6,ZC_DISAPPEAR_BUYING_STORE_ENTRY,6B,Kafra & NPC/Comércio,NAO_USADO,Remoção de Buying Store
+0x0817,C->S,6,CZ_REQ_CLICK_TO_BUYING_STORE,<HI,Kafra & NPC/Comércio,NAO_USADO,Abrir Buying Store de player
+0x0818,S->C,-1,ZC_ACK_ITEMLIST_BUYING_STORE,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Itens procurados por Buying Store
+0x081A,S->C,4,ZC_FAILED_TRADE_BUYING_STORE_TO_BUYER,4B,Kafra & NPC/Comércio,NAO_USADO,Falha venda Buying Store
+0x081B,S->C,12,ZC_UPDATE_ITEM_FROM_BUYING_STORE,10B,Kafra & NPC/Comércio,NAO_USADO,Atualização de item Buying Store
+0x081C,S->C,10,ZC_ITEM_DELETE_BUYING_STORE,10B,Kafra & NPC/Comércio,NAO_USADO,Item comprado por Buying Store
+0x081D,S->C,22,ZC_EL_INIT,32B,Status & Buffs,NAO_USADO,Status do Elemental (Feiticeiro)
+0x081E,S->C,8,ZC_EL_PAR_CHANGE,8B,Status & Buffs,NAO_USADO,Atributos do Elemental
+0x081F,S->C,-1,ZC_STORE_BOOKING_0x081F,-1B,Kafra & NPC/Comércio,NAO_USADO,Buying Store / Busca de Lojas / Booking
+0x0824,S->C,8,ZC_FAILED_TRADE_BUYING_STORE_TO_SELLER,6B,Kafra & NPC/Comércio,NAO_USADO,Falha para vendedor Buying Store
+0x0836,S->C,-1,ZC_SEARCH_STORE_INFO_ACK,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Resultado de busca de lojas (Catálogo)
+0x0837,S->C,3,ZC_SEARCH_STORE_INFO_FAILED,3B,Kafra & NPC/Comércio,NAO_USADO,Falha na busca de lojas
+0x0839,S->C,66,ZC_ACK_BAN_GUILD_SSO,66B,"Segurança, Players & Anti-Cheat",NAO_USADO,Banimento de guilda
+0x083A,S->C,5,ZC_STORE_BOOKING_0x083A,5B,Kafra & NPC/Comércio,NAO_USADO,Buying Store / Busca de Lojas / Booking
+0x083D,S->C,6,ZC_SSILIST_ITEM_CLICK_ACK,6B,Kafra & NPC/Comércio,NAO_USADO,Click em loja buscada
+0x0842,C->S,6,CZ_STORE_BOOKING_0x0842,6B,Kafra & NPC/Comércio,NAO_USADO,Buying Store / Busca de Lojas / Booking
+0x0843,C->S,6,CZ_STORE_BOOKING_0x0843,6B,Kafra & NPC/Comércio,NAO_USADO,Buying Store / Busca de Lojas / Booking
+0x0845,S->C,10,ZC_SE_CASHSHOP_OPEN,10B,Kafra & NPC/Comércio,NAO_USADO,Abrir Cash Shop
+0x0849,S->C,16,ZC_SE_PC_BUY_CASHITEM_RESULT,16B,Kafra & NPC/Comércio,NAO_USADO,Resultado compra Cash Shop
+0x084B,S->C,19,ZC_ITEM_FALL_ENTRY4_ALT,19B,Loot & Inventário,USADO,Item no chão v4 alt
+0x0855,S->C,6,ZC_RENEWAL_SYS_0x0855,6B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0856,S->C,-1,ZC_NOTIFY_MOVEENTRY8,-1 (var),"Segurança, Players & Anti-Cheat",USADO,Entidade em movimento v8
+0x0857,S->C,-1,ZC_NOTIFY_NEWENTRY8,-1 (var),"Segurança, Players & Anti-Cheat",USADO,Nova entidade v8
+0x0858,S->C,-1,ZC_NOTIFY_STANDENTRY8,-1 (var),"Segurança, Players & Anti-Cheat",USADO,Entidade parada v8
+0x0859,S->C,-1,ZC_EQUIPWIN_MICROSCOPE,-1 (var),"Segurança, Players & Anti-Cheat",PARCIAL,Inspecionar equipamentos de player
+0x085A,S->C,2,ZC_RENEWAL_SYS_0x085A,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x085B,S->C,2,ZC_RENEWAL_SYS_0x085B,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x085C,S->C,2,ZC_RENEWAL_SYS_0x085C,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x085D,S->C,2,ZC_RENEWAL_SYS_0x085D,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x085E,S->C,2,ZC_RENEWAL_SYS_0x085E,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x085F,S->C,2,ZC_RENEWAL_SYS_0x085F,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0860,S->C,2,ZC_RENEWAL_SYS_0x0860,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0861,S->C,2,ZC_RENEWAL_SYS_0x0861,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0862,S->C,2,ZC_RENEWAL_SYS_0x0862,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0863,S->C,2,ZC_RENEWAL_SYS_0x0863,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0864,S->C,2,ZC_RENEWAL_SYS_0x0864,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0865,S->C,2,ZC_RENEWAL_SYS_0x0865,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0866,S->C,2,ZC_RENEWAL_SYS_0x0866,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0867,S->C,2,ZC_RENEWAL_SYS_0x0867,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0868,S->C,2,ZC_RENEWAL_SYS_0x0868,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0869,S->C,2,ZC_RENEWAL_SYS_0x0869,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x086A,S->C,2,ZC_RENEWAL_SYS_0x086A,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x086B,S->C,2,ZC_RENEWAL_SYS_0x086B,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x086C,S->C,2,ZC_RENEWAL_SYS_0x086C,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x086D,S->C,2,ZC_RENEWAL_SYS_0x086D,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x086E,S->C,2,ZC_RENEWAL_SYS_0x086E,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x086F,S->C,2,ZC_RENEWAL_SYS_0x086F,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0870,S->C,2,ZC_RENEWAL_SYS_0x0870,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0871,S->C,2,ZC_RENEWAL_SYS_0x0871,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0872,S->C,2,ZC_RENEWAL_SYS_0x0872,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0873,S->C,2,ZC_RENEWAL_SYS_0x0873,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0874,S->C,2,ZC_RENEWAL_SYS_0x0874,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0875,S->C,2,ZC_RENEWAL_SYS_0x0875,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0876,S->C,2,ZC_RENEWAL_SYS_0x0876,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0877,S->C,2,ZC_RENEWAL_SYS_0x0877,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0878,S->C,2,ZC_RENEWAL_SYS_0x0878,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0879,S->C,2,ZC_RENEWAL_SYS_0x0879,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x087A,S->C,2,ZC_RENEWAL_SYS_0x087A,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x087B,S->C,2,ZC_RENEWAL_SYS_0x087B,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x087C,S->C,2,ZC_RENEWAL_SYS_0x087C,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x087D,S->C,2,ZC_RENEWAL_SYS_0x087D,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x087E,S->C,2,ZC_RENEWAL_SYS_0x087E,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x087F,S->C,2,ZC_RENEWAL_SYS_0x087F,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0880,S->C,2,ZC_RENEWAL_SYS_0x0880,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0881,S->C,2,ZC_RENEWAL_SYS_0x0881,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0882,S->C,2,ZC_RENEWAL_SYS_0x0882,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0883,S->C,2,ZC_RENEWAL_SYS_0x0883,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x0884,C->S,2,CZ_RENEWAL_SYS_0x0884,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x08AE,S->C,6,ZC_RENEWAL_SYS_0x08AE,6B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x08B1,S->C,-1,ZC_RENEWAL_SYS_0x08B1,-1B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x08B3,S->C,-1,ZC_SHOWSCRIPT,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Texto de script/balão
+0x08B4,S->C,2,ZC_RENEWAL_SYS_0x08B4,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x08B5,C->S,6,CZ_RENEWAL_SYS_0x08B5,6B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x08B6,S->C,3,ZC_ACK_ADD_ITEM_TO_CART3,3B,Loot & Inventário,NAO_USADO,Ack item no carrinho
+0x08C7,S->C,-1,ZC_RENEWAL_SYS_0x08C7,-1B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x08C8,S->C,34,ZC_NOTIFY_ACT3,"34B (src, dst, dmg32, is_sp_dmg)",Combate & Skills,USADO,Dano/ataque moderno 32-bit
+0x08CA,S->C,-1,ZC_RENEWAL_SYS_0x08CA,-1B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x08CB,S->C,-1,ZC_RATE_CHANGE,-1 (var),Status & Buffs,NAO_USADO,Modificadores de EXP/Drop do servidor
+0x08CD,S->C,10,ZC_START_COLLECTION,10B,Kafra & NPC/Comércio,NAO_USADO,Progresso de coleta
+0x08CE,S->C,2,ZC_RENEWAL_SYS_0x08CE,2B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x08CF,S->C,10,ZC_AURA_EFFECT,10B,Status & Buffs,NAO_USADO,Aura especial
+0x08D0,S->C,9,ZC_RENEWAL_SYS_0x08D0,9B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x08D1,S->C,7,ZC_RENEWAL_SYS_0x08D1,7B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x08D2,S->C,10,ZC_HIGHJUMP2,10B,Movimento & Teleporte,PARCIAL,Knockback / salto
+0x08D3,S->C,10,ZC_RENEWAL_SYS_0x08D3,10B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x08D6,S->C,6,ZC_RENEWAL_SYS_0x08D6,6B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x08D8,S->C,27,ZC_RENEWAL_SYS_0x08D8,27B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x08D9,S->C,30,ZC_RENEWAL_SYS_0x08D9,30B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x08DB,S->C,27,ZC_RENEWAL_SYS_0x08DB,27B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x08DC,S->C,26,ZC_RENEWAL_SYS_0x08DC,26B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x08DE,S->C,27,ZC_RENEWAL_SYS_0x08DE,27B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x08DF,S->C,50,ZC_RENEWAL_SYS_0x08DF,50B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x08E1,S->C,51,ZC_RENEWAL_SYS_0x08E1,51B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x08E2,S->C,27,ZC_RENEWAL_SYS_0x08E2,27B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x08FE,S->C,-1,ZC_RENEWAL_SYS_0x08FE,-1B,Status & Buffs,NAO_USADO,Sistema Renewal (Elementais/Buffs/Instâncias)
+0x08FF,S->C,24,ZC_EFST_SET_ENTER,24B,Status & Buffs,NAO_USADO,Buff/debuff aplicado ao entrar no FoV
+0x0900,S->C,-1,ZC_CLAN_BANK_0x0900,-1B,Kafra & NPC/Comércio,PARCIAL,Clã / Banco / Segurança
+0x0901,S->C,-1,ZC_CLAN_BANK_0x0901,-1B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0902,S->C,-1,ZC_CLAN_BANK_0x0902,-1B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0903,S->C,-1,ZC_CLAN_BANK_0x0903,-1B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0904,S->C,-1,ZC_CLAN_BANK_0x0904,-1B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0905,S->C,-1,ZC_CLAN_BANK_0x0905,-1B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0906,S->C,-1,ZC_CLAN_BANK_0x0906,-1B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0907,C->S,5,CZ_CLAN_BANK_0x0907,5B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0908,S->C,5,ZC_INVENTORY_ITEM_FAVORITE,"5B (index, favorite)",Loot & Inventário,USADO,Marcar item como favorito
+0x090D,S->C,-1,ZC_CLAN_BANK_0x090D,-1B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x090E,S->C,2,ZC_CLAN_BANK_0x090E,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x090F,S->C,-1,ZC_NOTIFY_NEWENTRY9,-1 (var),"Segurança, Players & Anti-Cheat",PARCIAL,Nova entidade v9
+0x0914,S->C,-1,ZC_NOTIFY_MOVEENTRY9,-1 (var),"Segurança, Players & Anti-Cheat",PARCIAL,Entidade em movimento v9
+0x0915,S->C,-1,ZC_NOTIFY_STANDENTRY9,-1 (var),"Segurança, Players & Anti-Cheat",USADO,Entidade parada v9
+0x0916,C->S,26,CZ_CLAN_BANK_0x0916,26B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0917,S->C,2,ZC_CLAN_BANK_0x0917,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0918,S->C,2,ZC_CLAN_BANK_0x0918,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0919,S->C,2,ZC_CLAN_BANK_0x0919,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x091A,S->C,2,ZC_CLAN_BANK_0x091A,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x091B,S->C,2,ZC_CLAN_BANK_0x091B,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x091C,S->C,2,ZC_CLAN_BANK_0x091C,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x091D,S->C,2,ZC_CLAN_BANK_0x091D,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x091E,S->C,2,ZC_CLAN_BANK_0x091E,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x091F,S->C,2,ZC_CLAN_BANK_0x091F,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0920,S->C,2,ZC_CLAN_BANK_0x0920,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0921,S->C,2,ZC_CLAN_BANK_0x0921,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0922,S->C,2,ZC_CLAN_BANK_0x0922,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0923,S->C,2,ZC_CLAN_BANK_0x0923,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0924,S->C,2,ZC_CLAN_BANK_0x0924,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0925,S->C,2,ZC_CLAN_BANK_0x0925,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0926,S->C,2,ZC_CLAN_BANK_0x0926,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0927,S->C,2,ZC_CLAN_BANK_0x0927,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0928,S->C,2,ZC_CLAN_BANK_0x0928,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0929,S->C,2,ZC_CLAN_BANK_0x0929,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x092A,S->C,2,ZC_CLAN_BANK_0x092A,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x092B,S->C,2,ZC_CLAN_BANK_0x092B,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x092C,S->C,2,ZC_CLAN_BANK_0x092C,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x092D,S->C,2,ZC_CLAN_BANK_0x092D,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x092E,S->C,2,ZC_CLAN_BANK_0x092E,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x092F,S->C,2,ZC_CLAN_BANK_0x092F,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0930,S->C,2,ZC_CLAN_BANK_0x0930,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0931,S->C,2,ZC_CLAN_BANK_0x0931,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0932,S->C,2,ZC_CLAN_BANK_0x0932,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0933,S->C,2,ZC_CLAN_BANK_0x0933,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0934,S->C,2,ZC_CLAN_BANK_0x0934,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0935,S->C,2,ZC_CLAN_BANK_0x0935,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0936,S->C,2,ZC_CLAN_BANK_0x0936,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0937,S->C,2,ZC_CLAN_BANK_0x0937,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0938,S->C,2,ZC_CLAN_BANK_0x0938,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0939,S->C,2,ZC_CLAN_BANK_0x0939,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x093A,S->C,2,ZC_CLAN_BANK_0x093A,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x093B,S->C,2,ZC_CLAN_BANK_0x093B,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x093C,S->C,2,ZC_CLAN_BANK_0x093C,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x093D,S->C,2,ZC_CLAN_BANK_0x093D,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x093E,S->C,2,ZC_CLAN_BANK_0x093E,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x093F,S->C,2,ZC_CLAN_BANK_0x093F,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0940,S->C,2,ZC_CLAN_BANK_0x0940,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x096B,S->C,4,ZC_CLAN_BANK_0x096B,4B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x096D,S->C,-1,ZC_CLAN_BANK_0x096D,-1B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x096F,S->C,7,ZC_CLAN_BANK_0x096F,7B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0972,S->C,-1,ZC_CLAN_BANK_0x0972,-1B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0973,S->C,7,ZC_CLAN_BANK_0x0973,7B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0975,S->C,-1,ZC_CLAN_BANK_0x0975,-1B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0976,S->C,-1,ZC_CLAN_BANK_0x0976,-1B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0977,S->C,14,ZC_HP_INFO,"14B (gid@2:u32, hp@6:u32, max_hp@10:u32)",Combate & Skills,PARCIAL,HP exato de monstro em combate
+0x097B,S->C,-1,ZC_PERSONAL_INFOMATION,-1 (var),Status & Buffs,NAO_USADO,Bônus VIP / EXP / Drop pessoal
+0x097C,C->S,4,CZ_CLAN_BANK_0x097C,4B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x097D,S->C,288,ZC_STOPMOVE_FACE,8B,Movimento & Teleporte,NAO_USADO,Parar e virar direção
+0x097E,S->C,12,ZC_CLAN_BANK_0x097E,12B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x097F,S->C,-1,ZC_CLAN_BANK_0x097F,-1B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0980,C->S,7,CZ_CLAN_BANK_0x0980,7B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0983,S->C,29,ZC_MSG_STATE_CHANGE3,"29B (status_id, aid, state, total_ms, remain_ms)",Status & Buffs,USADO,Buff/debuff com tempo total e restante
+0x0984,S->C,28,ZC_EFST_SET_ENTER2,28B,Status & Buffs,PARCIAL,Buff de entidade no FoV v2
+0x0985,S->C,-1,ZC_SKILL_COOLDOWN_LIST,"-1 (var: skill_id, total_ms, remain_ms)",Combate & Skills,USADO,Lista de cooldowns ativos
+0x0988,S->C,6,ZC_NOTIFY_CLAN_CONNECTINFO,6B,"Segurança, Players & Anti-Cheat",NAO_USADO,Membros online do Clã
+0x0989,S->C,2,ZC_CLAN_BANK_0x0989,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x098A,S->C,-1,ZC_CLANINFO,-1 (var),"Segurança, Players & Anti-Cheat",NAO_USADO,Informações do Clã
+0x098D,C->S,-1,ZC_NOTIFY_CLAN_CHAT,-1 (var),"Segurança, Players & Anti-Cheat",NAO_USADO,Chat do Clã
+0x098E,S->C,-1,ZC_CLAN_BANK_0x098E,-1B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0990,S->C,41,ZC_ITEM_PICKUP_ACK5,31B,Loot & Inventário,PARCIAL,Ack de coleta v5
+0x0991,S->C,-1,ZC_NORMAL_ITEMLIST4,-1 (var),Loot & Inventário,PARCIAL,Inventário normal v4
+0x0992,S->C,-1,ZC_EQUIPMENT_ITEMLIST4,-1 (var),Loot & Inventário,PARCIAL,Equipamentos v4
+0x0993,S->C,-1,ZC_CART_NORMAL_ITEMLIST4,-1 (var),Loot & Inventário,NAO_USADO,Carrinho normal v4
+0x0994,S->C,-1,ZC_CART_EQUIPMENT_ITEMLIST4,-1 (var),Loot & Inventário,NAO_USADO,Equipamentos do carrinho v4
+0x0995,S->C,-1,ZC_STORE_NORMAL_ITEMLIST4,-1 (var),Kafra & NPC/Comércio,PARCIAL,Armazém normal v4
+0x0996,S->C,-1,ZC_STORE_EQUIPMENT_ITEMLIST4,-1 (var),Kafra & NPC/Comércio,PARCIAL,Equipamentos do armazém v4
+0x0997,S->C,-1,ZC_CLAN_BANK_0x0997,-1B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x0998,C->S,8,CZ_REQ_WEAR_EQUIP,"<HHI (index, location)",Loot & Inventário,NAO_USADO,Equipar item do inventário
+0x0999,S->C,11,ZC_REQ_WEAR_EQUIP_ACK,"11B (index, view, loc, result)",Loot & Inventário,USADO,Confirmação de equipar item
+0x099A,S->C,9,ZC_REQ_TAKEOFF_EQUIP_ACK2,9B,Loot & Inventário,USADO,Confirmação de desequipar v2
+0x099B,S->C,8,ZC_MAPPROPERTY_R2,8B,Movimento & Teleporte,NAO_USADO,Propriedades de mapa R2
+0x099F,S->C,-1,ZC_SKILL_ENTRY3,-1 (var),Combate & Skills,NAO_USADO,Skill de chão v3
+0x09A6,S->C,12,ZC_BANKING_CHECK,12B (zeny_bank),Kafra & NPC/Comércio,NAO_USADO,Saldo atual do Banco
+0x09A8,S->C,16,ZC_ACK_BANKING_DEPOSIT,"16B (reason, zeny_bank, zeny_inv)",Kafra & NPC/Comércio,NAO_USADO,Confirmação de depósito no Banco
+0x09AA,S->C,16,ZC_ACK_BANKING_WITHDRAW,"16B (reason, zeny_bank, zeny_inv)",Kafra & NPC/Comércio,NAO_USADO,Confirmação de saque do Banco
+0x09B7,S->C,4,ZC_CLAN_BANK_0x09B7,4B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x09B9,S->C,4,ZC_CLAN_BANK_0x09B9,4B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x09BB,S->C,6,ZC_CLAN_BANK_0x09BB,6B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x09BE,C->S,2,CZ_CLAN_BANK_0x09BE,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x09BF,S->C,4,ZC_CLAN_BANK_0x09BF,4B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x09C1,S->C,10,ZC_CLAN_BANK_0x09C1,10B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x09CA,S->C,-1,ZC_SKILL_ENTRY4,-1 (var),Combate & Skills,PARCIAL,Skill de chão v4
+0x09CB,S->C,17,ZC_USE_SKILL_v2,"17B (skill_id, lv, dst, src, result)",Combate & Skills,USADO,Confirmação moderna de skill
+0x09CD,S->C,8,ZC_CLAN_BANK_0x09CD,8B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x09CE,C->S,102,CZ_CLAN_BANK_0x09CE,102B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x09CF,S->C,-1,ZC_GAMEGUARD_REQ,-1 (var),"Segurança, Players & Anti-Cheat",PARCIAL,Desafio GameGuard
+0x09D1,S->C,14,ZC_CLAN_BANK_0x09D1,14B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x09D2,S->C,-1,ZC_CLAN_BANK_0x09D2,-1B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x09D3,S->C,-1,ZC_CLAN_BANK_0x09D3,-1B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x09D4,C->S,2,CZ_CLAN_BANK_0x09D4,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x09D5,S->C,-1,ZC_CLAN_BANK_0x09D5,-1B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x09D8,C->S,2,CZ_CLAN_BANK_0x09D8,2B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x09DA,S->C,-1,ZC_CLAN_BANK_0x09DA,-1B,Kafra & NPC/Comércio,NAO_USADO,Clã / Banco / Segurança
+0x09DB,S->C,-1,ZC_NOTIFY_MOVEENTRY10_OLD,-1 (var),"Segurança, Players & Anti-Cheat",PARCIAL,Entidade em movimento
+0x09DC,S->C,-1,ZC_NOTIFY_NEWENTRY10_OLD,-1 (var),"Segurança, Players & Anti-Cheat",PARCIAL,Nova entidade
+0x09DD,S->C,-1,ZC_NOTIFY_STANDENTRY10_OLD,-1 (var),"Segurança, Players & Anti-Cheat",PARCIAL,Entidade parada
+0x09DE,S->C,-1,ZC_PRIVATE_AIRSHIP_RESPONSE,6B,Movimento & Teleporte,NAO_USADO,Aeroplano privado
+0x09DF,S->C,7,ZC_ACK_WHISPER2,7B,"Segurança, Players & Anti-Cheat",PARCIAL,Ack whisper v2
+0x09E1,C->S,8,CZ_RODEX_ROULETTE_0x09E1,8B,Kafra & NPC/Comércio,NAO_USADO,RODEX (Correio) / Roleta / Inventário
+0x09E2,C->S,8,CZ_RODEX_ROULETTE_0x09E2,8B,Kafra & NPC/Comércio,NAO_USADO,RODEX (Correio) / Roleta / Inventário
+0x09E3,C->S,8,CZ_RODEX_ROULETTE_0x09E3,8B,Kafra & NPC/Comércio,NAO_USADO,RODEX (Correio) / Roleta / Inventário
+0x09E4,C->S,8,CZ_RODEX_ROULETTE_0x09E4,8B,Kafra & NPC/Comércio,NAO_USADO,RODEX (Correio) / Roleta / Inventário
+0x09E5,S->C,18,ZC_DELETEITEM_FROM_MCSTORE2,18B,Kafra & NPC/Comércio,NAO_USADO,Item vendido em vending v2
+0x09E6,S->C,24,ZC_RODEX_ROULETTE_0x09E6,24B,Kafra & NPC/Comércio,NAO_USADO,RODEX (Correio) / Roleta / Inventário
+0x09E7,S->C,3,ZC_NOTIFY_UNREADMAIL,3B (unread_flag),Kafra & NPC/Comércio,NAO_USADO,Alerta de e-mail não lido (RODEX)
+0x09EA,C->S,11,CZ_RODEX_ROULETTE_0x09EA,11B,Kafra & NPC/Comércio,NAO_USADO,RODEX (Correio) / Roleta / Inventário
+0x09EB,S->C,-1,ZC_ACK_READ_RODEX,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Ler mensagem RODEX
+0x09ED,S->C,3,ZC_ACK_WRITE_RODEX,3B,Kafra & NPC/Comércio,NAO_USADO,Ack envio RODEX
+0x09F0,S->C,-1,ZC_ACK_RODEX_LIST,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Lista de e-mails RODEX
+0x09F2,S->C,12,ZC_ACK_RODEX_ZENY,11B,Kafra & NPC/Comércio,NAO_USADO,Receber Zeny de RODEX
+0x09F4,S->C,12,ZC_ACK_RODEX_ITEM,11B,Kafra & NPC/Comércio,NAO_USADO,Receber item anexo de RODEX
+0x09F5,C->S,11,CZ_RODEX_ROULETTE_0x09F5,11B,Kafra & NPC/Comércio,NAO_USADO,RODEX (Correio) / Roleta / Inventário
+0x09F6,S->C,11,ZC_ACK_DELETE_RODEX,11B,Kafra & NPC/Comércio,NAO_USADO,Deletar e-mail RODEX
+0x09F8,S->C,-1,ZC_ALL_QUEST_LIST3,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Lista de Quests v3
+0x09F9,S->C,143,ZC_ADD_QUEST2,143B,Kafra & NPC/Comércio,NAO_USADO,Nova Quest adicionada v2
+0x09FA,S->C,-1,ZC_UPDATE_MISSION_HUNT2,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Progresso de caça Quest v2
+0x09FC,S->C,6,ZC_RODEX_ROULETTE_0x09FC,6B,Kafra & NPC/Comércio,NAO_USADO,RODEX (Correio) / Roleta / Inventário
+0x09FD,S->C,-1,ZC_NOTIFY_MOVEENTRY10,-1 (var),"Segurança, Players & Anti-Cheat",USADO,Entidade em movimento v10
+0x09FE,S->C,-1,ZC_NOTIFY_NEWENTRY10,-1 (var),"Segurança, Players & Anti-Cheat",USADO,Nova entidade v10
+0x09FF,S->C,-1,ZC_NOTIFY_STANDENTRY10,-1 (var),"Segurança, Players & Anti-Cheat",USADO,Entidade parada v10
+0x0A02,S->C,4,ZC_RODEX_ROULETTE_0x0A02,4B,Kafra & NPC/Comércio,NAO_USADO,RODEX (Correio) / Roleta / Inventário
+0x0A03,C->S,2,CZ_RODEX_ROULETTE_0x0A03,2B,Kafra & NPC/Comércio,NAO_USADO,RODEX (Correio) / Roleta / Inventário
+0x0A04,C->S,6,CZ_RODEX_ROULETTE_0x0A04,6B,Kafra & NPC/Comércio,NAO_USADO,RODEX (Correio) / Roleta / Inventário
+0x0A05,S->C,63,ZC_ACK_ADD_ITEM_RODEX,53B,Kafra & NPC/Comércio,NAO_USADO,Anexar item ao RODEX
+0x0A06,C->S,6,CZ_RODEX_ROULETTE_0x0A06,6B,Kafra & NPC/Comércio,NAO_USADO,RODEX (Correio) / Roleta / Inventário
+0x0A07,S->C,9,ZC_ACK_REMOVE_ITEM_RODEX,9B,Kafra & NPC/Comércio,NAO_USADO,Remover anexo do RODEX
+0x0A08,C->S,26,CZ_RODEX_ROULETTE_0x0A08,26B,Kafra & NPC/Comércio,NAO_USADO,RODEX (Correio) / Roleta / Inventário
+0x0A09,S->C,55,ZC_RODEX_ROULETTE_0x0A09,55B,Kafra & NPC/Comércio,NAO_USADO,RODEX (Correio) / Roleta / Inventário
+0x0A0A,S->C,57,ZC_ACK_ADD_ITEM_TO_CART4,47B,Loot & Inventário,PARCIAL,Item no carrinho v4
+0x0A0B,S->C,57,ZC_ADD_ITEM_TO_STORE4,47B,Kafra & NPC/Comércio,NAO_USADO,Item no armazém v4
+0x0A0C,S->C,66,ZC_ITEM_PICKUP_ACK6,56B,Loot & Inventário,PARCIAL,Ack de coleta v6
+0x0A0D,S->C,-1,ZC_EQUIPMENT_ITEMLIST5,-1 (var),Loot & Inventário,PARCIAL,Lista de equipamentos v5
+0x0A0E,S->C,14,ZC_RODEX_ROULETTE_0x0A0E,14B,Kafra & NPC/Comércio,NAO_USADO,RODEX (Correio) / Roleta / Inventário
+0x0A0F,S->C,-1,ZC_CART_EQUIPMENT_ITEMLIST5,-1 (var),Loot & Inventário,PARCIAL,Equipamentos do carrinho v5
+0x0A10,S->C,-1,ZC_STORE_EQUIPMENT_ITEMLIST5,-1 (var),Kafra & NPC/Comércio,PARCIAL,Equipamentos do armazém v5
+0x0A11,S->C,-1,ZC_RODEX_ROULETTE_0x0A11,-1B,Kafra & NPC/Comércio,NAO_USADO,RODEX (Correio) / Roleta / Inventário
+0x0A12,S->C,27,ZC_ACK_OPEN_RODEX,3B,Kafra & NPC/Comércio,NAO_USADO,Abrir caixa RODEX
+0x0A15,S->C,12,ZC_RODEX_ROULETTE_0x0A15,12B,Kafra & NPC/Comércio,NAO_USADO,RODEX (Correio) / Roleta / Inventário
+0x0A17,S->C,6,ZC_RODEX_ROULETTE_0x0A17,6B,Kafra & NPC/Comércio,NAO_USADO,RODEX (Correio) / Roleta / Inventário
+0x0A1A,S->C,25,ZC_ROULETTE_INFO,23B,Kafra & NPC/Comércio,NAO_USADO,Roleta diária
+0x0A1C,S->C,-1,ZC_ROULETTE_GENERATE_ACK,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Prêmio da roleta
+0x0A1E,S->C,3,ZC_RODEX_ROULETTE_0x0A1E,3B,Kafra & NPC/Comércio,NAO_USADO,RODEX (Correio) / Roleta / Inventário
+0x0A20,S->C,23,ZC_ACH_REFORM_0x0A20,23B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A22,S->C,7,ZC_ACH_REFORM_0x0A22,7B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A23,S->C,-1,ZC_ALL_ACH_LIST,-1 (var),Status & Buffs,NAO_USADO,Lista completa de Conquistas (Achievements)
+0x0A24,S->C,66,ZC_ACH_UPDATE,66B,Status & Buffs,NAO_USADO,Progresso de Conquista
+0x0A26,S->C,7,ZC_REQ_ACH_REWARD_ACK,7B,Status & Buffs,NAO_USADO,Recompensa de Conquista
+0x0A27,S->C,8,ZC_RECOVERY2,8B,Status & Buffs,NAO_USADO,Recuperação HP/SP v2
+0x0A28,S->C,3,ZC_ACK_OPEN_RODEX_BOX,3B,Kafra & NPC/Comércio,NAO_USADO,Abrir interface RODEX
+0x0A29,S->C,6,ZC_ACH_REFORM_0x0A29,6B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A2B,S->C,14,ZC_ACH_REFORM_0x0A2B,14B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A2D,S->C,-1,ZC_EQUIPWIN_MICROSCOPE2,-1 (var),"Segurança, Players & Anti-Cheat",NAO_USADO,Inspecionar equipamentos v2
+0x0A2F,S->C,7,ZC_ACH_REFORM_0x0A2F,7B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A30,S->C,106,ZC_ACK_REQNAMEALL3,106B,"Segurança, Players & Anti-Cheat",PARCIAL,"Nome, party, guilda e título v3"
+0x0A31,S->C,-1,ZC_ACH_REFORM_0x0A31,-1B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A33,S->C,7,ZC_ACH_REFORM_0x0A33,7B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A36,S->C,7,ZC_NOTIFY_HP_INFO,"7B (gid@2:u32, hp_pct@6:u8)",Combate & Skills,USADO,Barra de HP resumida do mob (5%)
+0x0A37,S->C,69,ZC_ITEM_PICKUP_ACK7,59B,Loot & Inventário,PARCIAL,Ack de coleta v7
+0x0A38,S->C,3,ZC_OPEN_UI,3B (ui_type),Kafra & NPC/Comércio,NAO_USADO,Abrir janela de UI específica pelo servidor
+0x0A3A,S->C,12,ZC_ACH_REFORM_0x0A3A,12B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A3B,S->C,-1,ZC_ACH_REFORM_0x0A3B,-1B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A3F,S->C,11,ZC_ACH_REFORM_0x0A3F,11B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A41,S->C,18,ZC_GUILD_STORAGE_LOG,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Log do armazém da guilda
+0x0A43,S->C,85,ZC_PARTY_JOIN_REQ_ACK2,30B,"Segurança, Players & Anti-Cheat",NAO_USADO,Ack convite de grupo
+0x0A44,S->C,-1,ZC_PARTY_JOIN_REQ2,30B,"Segurança, Players & Anti-Cheat",NAO_USADO,Convite de grupo
+0x0A47,S->C,3,ZC_ACH_REFORM_0x0A47,3B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A4A,S->C,6,ZC_ACH_REFORM_0x0A4A,6B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A4B,S->C,22,ZC_CONFIG_NOTIFY2,4B,Status & Buffs,NAO_USADO,Notificação de config
+0x0A4C,S->C,28,ZC_ACH_REFORM_0x0A4C,28B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A4E,S->C,6,ZC_ACH_REFORM_0x0A4E,6B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A50,S->C,4,ZC_ACH_REFORM_0x0A50,4B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A51,S->C,34,ZC_ACK_RODEX_LIST2,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Lista de e-mails RODEX v2
+0x0A53,S->C,10,ZC_ACH_REFORM_0x0A53,10B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A55,S->C,2,ZC_ACH_REFORM_0x0A55,2B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A57,S->C,6,ZC_ACH_REFORM_0x0A57,6B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A58,S->C,8,ZC_ACH_REFORM_0x0A58,8B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A59,S->C,-1,ZC_ACH_REFORM_0x0A59,-1B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A5B,S->C,7,ZC_ACH_REFORM_0x0A5B,7B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A5D,S->C,6,ZC_ACH_REFORM_0x0A5D,6B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A6A,S->C,12,ZC_ACH_REFORM_0x0A6A,12B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A6B,S->C,-1,ZC_ACH_REFORM_0x0A6B,-1B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A6D,S->C,-1,ZC_ACH_REFORM_0x0A6D,-1B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A6E,C->S,-1,CZ_ACH_REFORM_0x0A6E,-1B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A6F,S->C,-1,ZC_ACH_REFORM_0x0A6F,-1B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A78,S->C,15,ZC_ACH_REFORM_0x0A78,15B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A7B,S->C,-1,ZC_ACH_REFORM_0x0A7B,-1B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A7D,S->C,-1,ZC_ACK_RODEX_LIST3,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Lista de e-mails RODEX v3
+0x0A7E,S->C,-1,ZC_ACH_REFORM_0x0A7E,-1B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A7F,C->S,-1,CZ_ACH_REFORM_0x0A7F,-1B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A80,C->S,6,CZ_ACH_REFORM_0x0A80,6B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A81,S->C,4,ZC_ACH_REFORM_0x0A81,4B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A82,S->C,46,ZC_GUILD_AGIT_INFO,14B,"Segurança, Players & Anti-Cheat",NAO_USADO,Info de Castelo WoE
+0x0A83,S->C,46,ZC_GUILD_AGIT_LIST,-1 (var),"Segurança, Players & Anti-Cheat",NAO_USADO,Lista de Castelos WoE
+0x0A84,S->C,94,ZC_ACH_REFORM_0x0A84,94B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A85,S->C,82,ZC_ACH_REFORM_0x0A85,82B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A86,S->C,-1,ZC_ACH_REFORM_0x0A86,-1B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A87,S->C,-1,ZC_ACH_REFORM_0x0A87,-1B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A89,S->C,61,ZC_ACH_REFORM_0x0A89,61B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A8A,S->C,6,ZC_ACH_REFORM_0x0A8A,6B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A8B,C->S,2,CZ_ACH_REFORM_0x0A8B,2B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A8C,C->S,2,CZ_ACH_REFORM_0x0A8C,2B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A8D,S->C,-1,ZC_UI_ACTION,8B,Kafra & NPC/Comércio,NAO_USADO,Ação de UI
+0x0A8E,C->S,2,CZ_ACH_REFORM_0x0A8E,2B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A91,S->C,-1,ZC_ACK_GUILDSTORAGE_ADD,47B,Kafra & NPC/Comércio,NAO_USADO,Item no armazém da guilda
+0x0A92,C->S,-1,CZ_ACH_REFORM_0x0A92,-1B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A93,S->C,3,ZC_ACH_REFORM_0x0A93,3B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A94,C->S,2,CZ_ACH_REFORM_0x0A94,2B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A95,S->C,4,ZC_ACH_REFORM_0x0A95,4B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A96,S->C,61,ZC_ACH_REFORM_0x0A96,61B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A97,C->S,8,CZ_ACH_REFORM_0x0A97,8B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A98,S->C,10,ZC_RANDOM_COMBINE_ITEM_UI_OPEN,6B,Loot & Inventário,NAO_USADO,UI de combinação aleatória
+0x0A9A,S->C,10,ZC_ACH_REFORM_0x0A9A,10B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A9B,S->C,-1,ZC_EQUIP_SWITCH_LIST,-1 (var),Loot & Inventário,NAO_USADO,Lista de Equip Switch
+0x0A9C,C->S,2,CZ_ACH_REFORM_0x0A9C,2B,Status & Buffs,NAO_USADO,Conquistas / Equip Switch / Refino / RODEX
+0x0A9D,S->C,4,ZC_EQUIP_SWITCH_ACK,4B,Loot & Inventário,NAO_USADO,Confirmação de Equip Switch
+0x0AA0,S->C,2,ZC_REFINE_OPEN_WINDOW,2B,Loot & Inventário,NAO_USADO,Abrir UI de Refino
+0x0AA2,S->C,-1,ZC_REFINE_ADD_ITEM,-1 (var),Loot & Inventário,NAO_USADO,Selecionar item para Refino
+0x0AA5,S->C,-1,ZC_LAPINEDDUK_OPEN,2B,Loot & Inventário,NAO_USADO,Abrir UI LapineDduk (encantamento/síntese)
+0x0AA6,S->C,36,ZC_MODERN_SYS_0x0AA6,36B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0AA8,S->C,5,ZC_MODERN_SYS_0x0AA8,5B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0AA9,S->C,-1,ZC_MODERN_SYS_0x0AA9,-1B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0AAB,S->C,-1,ZC_MODERN_SYS_0x0AAB,-1B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0AB1,S->C,14,ZC_MODERN_SYS_0x0AB1,14B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0AB2,S->C,7,ZC_PARTY_DEAD,7B,Status & Buffs,NAO_USADO,Membro do grupo morreu/reviveu
+0x0AB4,S->C,6,ZC_MODERN_SYS_0x0AB4,6B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0AB7,S->C,4,ZC_MODERN_SYS_0x0AB7,4B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0AB8,S->C,2,ZC_MOVE_ITEM_TO_CART_ACK,3B,Loot & Inventário,NAO_USADO,Ack mover para carrinho
+0x0AB9,S->C,47,ZC_MODERN_SYS_0x0AB9,47B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0ABD,S->C,10,ZC_MODERN_SYS_0x0ABD,10B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0ABE,S->C,-1,ZC_MODERN_SYS_0x0ABE,-1B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0ABF,S->C,-1,ZC_MODERN_SYS_0x0ABF,-1B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0AC2,S->C,-1,ZC_MODERN_SYS_0x0AC2,-1B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0AC3,S->C,2,ZC_MODERN_SYS_0x0AC3,2B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0AC7,S->C,156,ZC_NPCACK_SERVERMOVE,"156B (map16, x, y, ip, port, domain)",Movimento & Teleporte,USADO,Transferência entre map-servers
+0x0AC8,S->C,2,ZC_MODERN_SYS_0x0AC8,2B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0ACB,S->C,12,ZC_LONGLONGPAR_CHANGE,"12B (var_id@2:u16, value@4:u64)",Status & Buffs,USADO,EXP Base/Job 64-bit
+0x0ACC,S->C,18,ZC_EXP_CHANGE,12B,Status & Buffs,NAO_USADO,Ganho de EXP
+0x0ACE,C->S,4,CZ_MODERN_SYS_0x0ACE,4B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0AD2,S->C,30,ZC_MODERN_SYS_0x0AD2,30B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0AD3,S->C,-1,ZC_MODERN_SYS_0x0AD3,-1B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0AD4,S->C,-1,ZC_MODERN_SYS_0x0AD4,-1B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0AD6,S->C,2,ZC_MODERN_SYS_0x0AD6,2B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0AD9,S->C,-1,ZC_MODERN_SYS_0x0AD9,-1B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0ADA,S->C,32,ZC_MODERN_SYS_0x0ADA,32B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0ADB,S->C,-1,ZC_MODERN_SYS_0x0ADB,-1B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0ADC,S->C,6,ZC_MODERN_SYS_0x0ADC,6B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0ADD,S->C,24,ZC_ITEM_FALL_ENTRY5,"24B (gid, item_id32, type, id, x, y)",Loot & Inventário,USADO,Item dropado no chão (moderno)
+0x0ADE,S->C,6,ZC_OVERWEIGHT_PERCENT,6B (percent@2:u32),Loot & Inventário,PARCIAL,Alerta de penalidade de peso (50%/70%/90%)
+0x0ADF,S->C,58,ZC_ACK_REQNAMEALL2,"58B (gid, name24, party24, guild24)","Segurança, Players & Anti-Cheat",USADO,"Nome, party e guilda de entidade"
+0x0AE1,S->C,28,ZC_MODERN_SYS_0x0AE1,28B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0AE2,S->C,7,ZC_UI_OPEN2,7B,Kafra & NPC/Comércio,NAO_USADO,Abrir UI v2
+0x0AE4,S->C,89,ZC_PARTY_MEMBER_LIST2,-1 (var),"Segurança, Players & Anti-Cheat",NAO_USADO,Lista de grupo moderna
+0x0AE5,S->C,-1,ZC_ADD_MEMBER_TO_GROUP3,87B,"Segurança, Players & Anti-Cheat",NAO_USADO,Membro entrou no grupo v3
+0x0AE6,C->S,10,CZ_MODERN_SYS_0x0AE6,10B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0AE7,S->C,38,ZC_NPC_BARTER_OPEN,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Abrir loja Barter (troca de itens)
+0x0AF0,S->C,10,ZC_ACK_RODEX_LIST4,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Lista de e-mails RODEX v4
+0x0AF4,C->S,11,CZ_USE_SKILL_TOGROUND2,"<HHHHHB (lv, skill_id, x, y, flag)",Combate & Skills,USADO,Usar skill de solo (LATAM 11B)
+0x0AF5,S->C,3,ZC_MODERN_SYS_0x0AF5,3B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0AF7,S->C,32,ZC_ACK_REQNAME_BYGID2,30B,"Segurança, Players & Anti-Cheat",NAO_USADO,Nome por GID v2
+0x0AF9,C->S,6,CZ_MODERN_SYS_0x0AF9,6B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0AFA,S->C,58,ZC_MODERN_SYS_0x0AFA,58B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0AFB,S->C,-1,ZC_MODERN_SYS_0x0AFB,-1B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0AFD,S->C,-1,ZC_NOTIFY_MOVEENTRY11,-1 (var),"Segurança, Players & Anti-Cheat",USADO,Entidade em movimento v11 (LATAM)
+0x0AFE,S->C,-1,ZC_NOTIFY_NEWENTRY11,-1 (var),"Segurança, Players & Anti-Cheat",USADO,Nova entidade v11 (LATAM)
+0x0AFF,S->C,-1,ZC_NOTIFY_STANDENTRY11,-1 (var),"Segurança, Players & Anti-Cheat",USADO,Entidade parada v11 (LATAM)
+0x0B00,S->C,8,ZC_MODERN_SYS_0x0B00,8B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0B03,S->C,-1,ZC_MODERN_SYS_0x0B03,-1B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0B05,S->C,63,ZC_ACK_REQNAMEALL_LATAM,63B,"Segurança, Players & Anti-Cheat",PARCIAL,Informações estendidas de entidade
+0x0B08,S->C,-1,ZC_INVENTORY_START,"-1 (var: inv_type, name)",Loot & Inventário,USADO,Início de listagem de inventário/armazém
+0x0B09,S->C,-1,ZC_INVENTORY_ITEMLIST_NORMAL,"-1 (var: inv_type, itens 34B)",Loot & Inventário,USADO,Itens consumíveis/etc (inventário ou armazém)
+0x0B0A,S->C,-1,ZC_MODERN_SYS_0x0B0A,-1B,Loot & Inventário,PARCIAL,Auto-Feed / Barter / Inventário / Skills modernas
+0x0B0B,S->C,4,ZC_INVENTORY_END,"4B (inv_type, flag)",Loot & Inventário,PARCIAL,Fim de listagem de inventário/armazém
+0x0B0C,S->C,155,ZC_ALL_QUEST_LIST4,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Lista de Quests v4
+0x0B0D,S->C,10,ZC_ADD_QUEST3,151B,Kafra & NPC/Comércio,NAO_USADO,Nova Quest v3
+0x0B0E,S->C,-1,ZC_UPDATE_MISSION_HUNT3,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Progresso de caça Quest v3
+0x0B10,C->S,10,CZ_USE_SKILL_2,<HHHI,Combate & Skills,NAO_USADO,Variante de skill alvo (LATAM)
+0x0B12,C->S,2,CZ_MODERN_SYS_0x0B12,2B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0B13,S->C,48,ZC_ITEM_PREVIEW,-1 (var),Loot & Inventário,NAO_USADO,Prévia de item
+0x0B14,C->S,2,ZC_ITEM_ENTRY_LATAM,21B,Loot & Inventário,USADO,Item já no chão (LATAM)
+0x0B15,S->C,7,ZC_ITEM_FALL_ENTRY_LATAM,21B,Loot & Inventário,USADO,Item dropado no chão (LATAM)
+0x0B16,C->S,2,CZ_MODERN_SYS_0x0B16,2B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0B17,S->C,3,ZC_MODERN_SYS_0x0B17,3B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0B18,S->C,4,ZC_INVENTORY_EXPANSION_INFO,4B,Loot & Inventário,USADO,Capacidade/expansão de inventário
+0x0B19,C->S,2,CZ_MODERN_SYS_0x0B19,2B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0B1A,S->C,29,ZC_SHORTCUT_KEY_LIST_V4,271B,Status & Buffs,PARCIAL,Hotkeys/Atalhos v4
+0x0B1B,S->C,2,ZC_MODERN_SYS_0x0B1B,2B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0B1D,S->C,2,ZC_WORLD_READY,2B,Movimento & Teleporte,PARCIAL,Mundo pronto após carregamento
+0x0B20,S->C,271,ZC_SHORTCUT_KEY_LIST_V5,271B,Status & Buffs,NAO_USADO,Hotkeys/Atalhos v5
+0x0B24,C->S,6,ZC_HOMUN_AUTOFEED_ACK,4B,Loot & Inventário,NAO_USADO,Confirmação de Auto-Feed de Homunculus
+0x0B25,S->C,6,CZ_HOMUN_AUTOFEED,<HB,Loot & Inventário,NAO_USADO,Ativar/desativar Auto-Feed de Homunculus
+0x0B27,S->C,-1,ZC_MODERN_SYS_0x0B27,-1B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0B28,C->S,3,CZ_MODERN_SYS_0x0B28,3B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0B2B,S->C,11,ZC_MODERN_SYS_0x0B2B,11B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0B2C,C->S,3,CZ_MODERN_SYS_0x0B2C,3B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0B2D,S->C,11,ZC_MODERN_SYS_0x0B2D,11B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0B2E,S->C,4,ZC_MODERN_SYS_0x0B2E,4B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0B2F,S->C,73,ZC_MODERN_SYS_0x0B2F,73B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0B30,S->C,-1,ZC_MODERN_SYS_0x0B30,-1B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0B31,S->C,17,ZC_SKILL_SCALE,16B,Combate & Skills,NAO_USADO,Área/escala de skill
+0x0B32,S->C,-1,ZC_EXTENDED_SKILL_INFO,-1 (var),Combate & Skills,NAO_USADO,Info estendida de skill
+0x0B33,S->C,17,ZC_SKILL_COOLDOWN_SINGLE,10B,Combate & Skills,NAO_USADO,Cooldown individual de skill
+0x0B35,C->S,3,CZ_MODERN_SYS_0x0B35,3B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0B36,S->C,-1,ZC_MODERN_SYS_0x0B36,-1B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0B37,S->C,-1,ZC_MODERN_SYS_0x0B37,-1B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0B39,S->C,-1,ZC_INVENTORY_ITEMLIST_EQUIP,"-1 (var: inv_type, equips 68B)",Loot & Inventário,USADO,Equipamentos (inventário ou armazém)
+0x0B3C,S->C,4,ZC_MODERN_SYS_0x0B3C,4B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0B3D,S->C,-1,ZC_CHECK_ATTENDANCE_INFO,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Calendário de Check-in Diário (Attendance)
+0x0B3E,S->C,-1,ZC_MODERN_SYS_0x0B3E,-1B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0B3F,S->C,64,ZC_MODERN_SYS_0x0B3F,64B,Loot & Inventário,NAO_USADO,Auto-Feed / Barter / Inventário / Skills modernas
+0x0B40,S->C,-1,ZC_LATAM_EXT_0x0B40,-1B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B41,S->C,70,ZC_ADD_ITEM_TO_INVENTORY3,"70B (index, amount, item_id32, result@33)",Loot & Inventário,USADO,Item adicionado ao inventário (moderno)
+0x0B42,S->C,62,ZC_LATAM_EXT_0x0B42,62B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B43,S->C,48,ZC_LATAM_EXT_0x0B43,48B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B44,S->C,58,ZC_EQUIPWIN_OTHER2,58B,"Segurança, Players & Anti-Cheat",USADO,Equipamentos de entidade
+0x0B45,S->C,58,ZC_LATAM_EXT_0x0B45,58B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B47,S->C,14,ZC_REPUTATION_INFO,-1 (var),Status & Buffs,NAO_USADO,Sistema de Reputação
+0x0B49,S->C,4,ZC_LATAM_EXT_0x0B49,4B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B4B,S->C,4,ZC_LATAM_EXT_0x0B4B,4B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B4C,C->S,2,CZ_LATAM_EXT_0x0B4C,2B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B4D,S->C,-1,ZC_LATAM_EXT_0x0B4D,-1B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B4E,S->C,-1,ZC_LATAM_EXT_0x0B4E,-1B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B4F,C->S,2,CZ_LATAM_EXT_0x0B4F,2B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B50,S->C,2,ZC_LATAM_EXT_0x0B50,2B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B51,C->S,2,CZ_LATAM_EXT_0x0B51,2B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B52,S->C,2,ZC_LATAM_EXT_0x0B52,2B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B54,S->C,8,ZC_LATAM_EXT_0x0B54,8B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B55,S->C,-1,ZC_LATAM_EXT_0x0B55,-1B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B56,S->C,-1,ZC_LATAM_EXT_0x0B56,-1B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B58,C->S,2,ZC_NPC_BARTER_EXTENDED_OPEN,-1 (var),Kafra & NPC/Comércio,NAO_USADO,Loja Barter estendida
+0x0B5A,S->C,-1,ZC_LATAM_EXT_0x0B5A,-1B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B5D,S->C,10,ZC_LATAM_EXT_0x0B5D,10B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B5E,S->C,33,ZC_LATAM_EXT_0x0B5E,33B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B62,S->C,-1,ZC_LATAM_EXT_0x0B62,-1B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B63,S->C,-1,ZC_LATAM_EXT_0x0B63,-1B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B64,S->C,-1,ZC_LATAM_EXT_0x0B64,-1B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B65,S->C,-1,ZC_GRADE_ENCHANT_OPEN,2B,Loot & Inventário,NAO_USADO,UI de Grade Enchant
+0x0B66,C->S,26,CZ_LATAM_EXT_0x0B66,26B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B67,S->C,33,ZC_LATAM_EXT_0x0B67,33B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B68,S->C,12,ZC_LATAM_EXT_0x0B68,12B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B69,S->C,18,ZC_LATAM_EXT_0x0B69,18B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B6B,S->C,14,ZC_LATAM_EXT_0x0B6B,14B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B6C,S->C,12,ZC_LATAM_EXT_0x0B6C,12B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B6E,S->C,14,ZC_LATAM_EXT_0x0B6E,14B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B73,S->C,8,ZC_LATAM_EXT_0x0B73,8B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B76,S->C,77,ZC_MACRO_UI_NOTIFY,6B,Combate & Skills,NAO_USADO,Notificação de Macro/ExMacro do cliente
+0x0B77,S->C,-1,ZC_LATAM_EXT_0x0B77,-1B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B78,S->C,-1,ZC_LATAM_EXT_0x0B78,-1B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B79,S->C,-1,ZC_LATAM_EXT_0x0B79,-1B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B7A,S->C,-1,ZC_LATAM_EXT_0x0B7A,-1B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B7B,S->C,118,ZC_LATAM_EXT_0x0B7B,118B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B7C,S->C,-1,ZC_LATAM_EXT_0x0B7C,-1B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B7D,S->C,-1,ZC_LATAM_EXT_0x0B7D,-1B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B7E,S->C,60,ZC_LATAM_EXT_0x0B7E,60B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B8C,S->C,-1,ZC_LATAM_EXT_0x0B8C,-1B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B8D,S->C,-1,ZC_REFORM_UI_OPEN,4B,Loot & Inventário,NAO_USADO,UI de Reforma de Item
+0x0B8E,S->C,18,ZC_LATAM_EXT_0x0B8E,18B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B8F,S->C,6,ZC_LATAM_EXT_0x0B8F,6B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B92,S->C,5,ZC_LATAM_EXT_0x0B92,5B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B94,S->C,14,ZC_LATAM_EXT_0x0B94,14B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B95,S->C,-1,ZC_LATAM_EXT_0x0B95,-1B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B96,S->C,26,ZC_LATAM_EXT_0x0B96,26B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B99,S->C,10,ZC_LATAM_EXT_0x0B99,10B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B9A,S->C,11,ZC_LATAM_EXT_0x0B9A,11B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0B9F,S->C,10,ZC_LATAM_EXT_0x0B9F,10B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0BA1,S->C,3,ZC_LATAM_EXT_0x0BA1,3B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0BA2,S->C,10,ZC_LATAM_EXT_0x0BA2,10B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0BA3,S->C,10,ZC_LATAM_EXT_0x0BA3,10B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0BA4,S->C,85,ZC_LATAM_EXT_0x0BA4,85B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0BA5,S->C,12,ZC_LATAM_EXT_0x0BA5,12B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0BAA,S->C,22,ZC_LATAM_EXT_0x0BAA,22B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0BAB,S->C,22,ZC_LATAM_EXT_0x0BAB,22B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0BAE,S->C,3,ZC_LATAM_EXT_0x0BAE,3B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0BAF,C->S,16,CZ_LATAM_EXT_0x0BAF,16B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0BB5,S->C,6,ZC_LATAM_MINIMAP_SYNC,6B,Movimento & Teleporte,NAO_USADO,Sincroniza coordenadas no Minimapa (WID_MINIMAP 0x10)
+0x0BBA,S->C,6,ZC_LATAM_MODE_NOTIFY,6B,Status & Buffs,NAO_USADO,Atualização de estado em CGameMode (0x575D20)
+0x0BBE,S->C,2,ZC_LATAM_STUB_0BBE,2B (stub),Status & Buffs,NAO_USADO,Opcode reservado/no-op no cliente LATAM
+0x0BC2,S->C,6,ZC_LATAM_UI_UPDATE_0BC2,6B,Status & Buffs,NAO_USADO,Atualização de UI (0x5C0C70)
+0x0BC5,S->C,6,ZC_LATAM_UI_WND_0167,6B,Kafra & NPC/Comércio,NAO_USADO,Atualiza janela de UI 0x167 (0x5D1110)
+0x0BC7,S->C,6,ZC_NOTIFY_BAN,6B (reason),"Segurança, Players & Anti-Cheat",USADO,Kick/desconexão forçada pelo servidor
+0x0BC9,S->C,10,ZC_NOTIFY_BAN2,10B,"Segurança, Players & Anti-Cheat",PARCIAL,Desconexão com detalhes
+0x0BDB,S->C,6,ZC_LATAM_UI_UPDATE_0BDB,6B,Status & Buffs,NAO_USADO,Atualização de UI (0x5C7F00)
+0x0BDE,S->C,6,ZC_LATAM_MODE_NOTIFY_0BDE,6B,Status & Buffs,NAO_USADO,Handler CGameMode (0x573760)
+0x0BE3,S->C,6,ZC_LATAM_UI_UPDATE_0BE3,6B,Status & Buffs,NAO_USADO,Atualização de UI composta (0x5C2490/0x5C4050)
+0x0C06,S->C,6,ZC_LATAM_UI_UPDATE_0C06,6B,Status & Buffs,NAO_USADO,Atualização de UI (0x5C4050)
+0x0C08,S->C,6,ZC_LATAM_UI_CLOSE_WND,6B,Kafra & NPC/Comércio,NAO_USADO,Fecha janelas 0x10/0x11/0xE2 e atualiza AID
+0x0C0C,S->C,6,ZC_LATAM_UI_UPDATE_0C0C,6B,Status & Buffs,NAO_USADO,Atualização de UI (0x5C5CE0)
+0x0C14,S->C,6,ZC_LATAM_UI_UPDATE_0C14,6B,Status & Buffs,NAO_USADO,Atualização de UI (0x5C4F00)
+0x0C20,S->C,2,ZC_LATAM_STUB_0C20,2B (stub),Status & Buffs,NAO_USADO,Opcode reservado/no-op no cliente LATAM
+0x0C22,C->S,12,CZ_LATAM_EXT_0x0C22,12B,Status & Buffs,NAO_USADO,Extensão moderna do cliente LATAM
+0x0C27,S->C,2,ZC_LATAM_STUB_0C27,2B (stub),Status & Buffs,NAO_USADO,Opcode reservado/no-op no cliente LATAM
+0x0C29,S->C,2,ZC_LATAM_STUB_0C29,2B (stub),Status & Buffs,NAO_USADO,Opcode reservado/no-op no cliente LATAM
+0x0C2B,S->C,6,ZC_LATAM_UI_UPDATE_0C2B,6B,Status & Buffs,NAO_USADO,Atualização de UI (0x5D0A80)
+0x0C2C,S->C,6,ZC_LATAM_UI_UPDATE_0C2C,6B,Status & Buffs,NAO_USADO,Atualização de UI (0x5D0B60)
+0x0C33,S->C,6,ZC_LATAM_UI_UPDATE_0C33,6B,Status & Buffs,NAO_USADO,Atualização de UI (0x5C2650)
+0x0C35,S->C,2,ZC_LATAM_STUB_0C35,2B (stub),Status & Buffs,NAO_USADO,Opcode reservado/no-op no cliente LATAM
+0x0C36,S->C,10,ZC_LATAM_AID_STATUS,"10B (<HII: aid, value)",Status & Buffs,NAO_USADO,Atualiza estado vinculado ao AID do jogador
+0x0C46,S->C,6,ZC_LATAM_UI_UPDATE_0C46,6B,Status & Buffs,NAO_USADO,Atualização de UI (0x5C63B0)

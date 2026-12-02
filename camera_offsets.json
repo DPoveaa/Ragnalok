@@ -1,0 +1,13 @@
+{
+  "process_name": "Ragexe.exe",
+  "g_modeMgr_rva": "0x103B6F0",
+  "g_renderer_rva": "0x108A7E0",
+  "mode_mgr_cur_mode_offset": "0x04",
+  "mode_mgr_active_offset": "0x58",
+  "game_mode_view_offset": "0xD0",
+  "view_matrix_offset": "0x98",
+  "renderer_xscale_offset": "0x0C",
+  "renderer_yscale_offset": "0x10",
+  "world_scale": 5.0,
+  "world_coord_mode": "centered_xz_ydown"
+}

@@ -35,7 +35,17 @@ def _resolve_feed_resource(filename: str | Path) -> Path:
 
 
 DEFAULT_LENGTHS = Path(__file__).with_name("rathena-lengths.txt")
-DEFAULT_GRF = Path("D:/Jogos/Ragnarok/data.grf")
+def _feed_default_grf() -> Path:
+    """Retorna data.grf relativo ao executável (frozen) ou ao script (dev)."""
+    if getattr(sys, "frozen", False):
+        base = Path(sys.executable).resolve().parent
+    else:
+        base = Path(__file__).resolve().parent
+    cand = base / "data.grf"
+    return cand if cand.is_file() else Path("data.grf")
+
+
+DEFAULT_GRF = _feed_default_grf()
 MAX_BUFFER = 1 << 20
 MASK = 0xFFFFFFFF
 NPC_NAMES_PATH = Path(__file__).with_name("npc_names_cache.json")
@@ -114,6 +124,10 @@ CANONICAL_UNIT_TYPES = {
 CANONICAL_UNIT_OPCODES = {0x09FF, 0x09FD, 0x09FE, 0x0915, 0x090F, 0x0856, 0x0857, 0x0858}
 
 KNOWN_PACKET_SIZES = {
+    0x035F: 5,   # CZ_REQUEST_MOVE2 (6B no fio com trailer de 1B)
+    0x0362: 6,   # CZ_ITEM_PICKUP2 (7B no fio com trailer de 1B)
+    0x0437: 7,   # CZ_REQUEST_ACT2 (8B no fio com trailer de 1B)
+    0x00B2: 3,   # CZ_RESTART (4B no fio com trailer de 1B)
     0x0080: 7,
     0x0086: 16,
     0x0087: 12,
@@ -131,16 +145,19 @@ KNOWN_PACKET_SIZES = {
     0x0ACB: 12,
     0x00AF: 6, 0x07FA: 8,
     0x00F0: 3, 0x00F2: 6, 0x00F6: 8, 0x00F8: 2,
+    0x023A: 4, 0x023B: 36, 0x023C: 6,
     0x0B44: 58, 0x0908: 5, 0x0999: 11, 0x099A: 9,
     0x0B08: -1, 0x0B0B: 4,
     0x0B1D: 2,
     0x0A0F: -1,  # lista de equipamentos do carrinho
     **dict.fromkeys(ITEM_LISTS, -1),
+    0x0BC7: 6,   # ZC_NOTIFY_BAN / desconexão do servidor
     0x0BC9: 10,
     0x0B14: 21,
     0x0B15: 21,
     0x0A36: 7,   # Barra de HP resumida do mob, em faixas de 5%
     0x0977: 14,  # ZC_HP_INFO
+    0x009D: 19,  # ZC_ITEM_ENTRY (19 bytes no PACKETVER atual)
     0x0ADD: 24,  # ZC_ITEM_FALL_ENTRY (24 bytes no PACKETVER atual)
     0x0ADF: 58,  # Informações do ator
     0x0AFE: -1,  # ZC_NOTIFY_NEWENTRY (comprimento dinâmico)
@@ -179,13 +196,13 @@ KNOWN_PACKET_SIZES = {
     0x0438: 10,  # CZ_USE_SKILL
     0x043D: 8,   # ZC_SKILL_POSTDELAY
     0x0985: -1,  # ZC_SKILL_COOLDOWN
-    0x09CF: 64,  # ZC_GAMEGUARD_REQ
+    0x09CF: -1,  # ZC_GAMEGUARD_REQ (comprimento variável uint16@2..4)
     0x09D0: -1,  # CZ_GAMEGUARD_RES
     0x010F: -1,  # ZC_SKILLINFO_LIST
     0x011A: 15,  # ZC_USE_SKILL
     0x09CB: 17,  # ZC_USE_SKILL (variante)
     0x0110: 14,  # ZC_ACK_TOUSESKILL / ZC_SKILL_FAILED (PACKETVER >= 20220406: 14 bytes)
-    0x00C0: 8,   # ZC_EMOTION (8 bytes neste servidor)
+    0x00C0: 7,   # ZC_EMOTION (7 bytes: <HIB)
     0x00E6: 4,   # 4 bytes neste servidor
     0x01AC: 7,   # 7 bytes neste servidor
     0x0100: 8,   # 8 bytes neste servidor
@@ -195,6 +212,16 @@ KNOWN_PACKET_SIZES = {
     0x0196: 9,   # ZC_MSG_STATE_CHANGE
     0x043F: 25,  # ZC_MSG_STATE_CHANGE (com RemainMS)
     0x0983: 29,  # ZC_MSG_STATE_CHANGE (com total/left)
+    0x01D0: 8,   # ZC_SPIRITS (esferas/moedas)
+    0x0ADE: 6,   # ZC_OVERWEIGHT_PERCENT
+    0x0B05: 63,  # ZC_ACK_REQNAMEALL / info de unidade
+    0x0B18: 4,   # ZC_INVENTORY_EXPANSION_INFO
+    0x00A7: 8,   # CZ_USE_ITEM (LATAM: <HHI, sobrescreve 9 de rathena-lengths.txt)
+    0x00F3: -1,  # CZ_GLOBAL_CHAT
+    0x00F7: 2,   # CZ_CLOSE_STORE (LATAM: 2B, sobrescreve 17 de rathena-lengths.txt)
+    0x0366: 10,  # CZ_USE_SKILL_TOGROUND
+    0x0AF4: 11,  # CZ_USE_SKILL_TOGROUND2 (LATAM: <HHHHHB)
+    0x0436: 23,  # CZ_ENTER2
 }
 NPC_DIALOG_TEXT_OPCODES = (0x00B4, 0x00B7)
 
@@ -205,8 +232,10 @@ NPC_DIALOG_TEXT_OPCODES = (0x00B4, 0x00B7)
 # Opções de log configuráveis
 log_keepalive_packets: bool = False   # oculta 0x0360, 0x007F, 0x0B1C por padrão
 log_sc_packets: bool = True           # exibe pacotes S->C traduzidos
+log_verbose_packets: bool = False     # exibe pacotes repetitivos de alta frequência (--verbose)
 
 KEEPALIVE_OPCODES = frozenset({0x0360, 0x007F, 0x0B1C})
+NOISY_OPCODES = frozenset({0x00B0, 0x00B1, 0x0141, 0x0446, 0x0984, 0x00BE})
 
 # Âncoras usadas pelo auto-aprendizado de tamanhos desconhecidos
 ANCHOR_OPCODES = frozenset({0x007F, 0x0080, 0x0086, 0x00B0, 0x00B1, 0x08C8, 0x09FF})
@@ -228,8 +257,13 @@ OPCODE_CATALOG: dict[int, dict] = {
     # ── Habilidades ───────────────────────────────────────────────────────────
     0x0438: {"dir": "C->S", "name": "CZ_USE_SKILL",            "desc_pt": "Usar habilidade em alvo",
              "fields": ("skill_lv@2:u16", "skill_id@4:u16", "target_id@6:u32")},
-    0x0436: {"dir": "C->S", "name": "CZ_USE_SKILL_TOGROUND",   "desc_pt": "Usar habilidade no chão",
+    0x0366: {"dir": "C->S", "name": "CZ_USE_SKILL_TOGROUND",   "desc_pt": "Usar habilidade no chão",
              "fields": ("skill_lv@2:u16", "skill_id@4:u16", "x@6:u16", "y@8:u16")},
+    0x0AF4: {"dir": "C->S", "name": "CZ_USE_SKILL_TOGROUND2",  "desc_pt": "Usar habilidade no chão (LATAM)",
+             "fields": ("skill_lv@2:u16", "skill_id@4:u16", "x@6:u16", "y@8:u16")},
+    0x0436: {"dir": "C->S", "name": "CZ_ENTER2",               "desc_pt": "Entrar no map-server"},
+    0x00A7: {"dir": "C->S", "name": "CZ_USE_ITEM",             "desc_pt": "Usar item do inventário",
+             "fields": ("index@2:u16", "aid@4:u32")},
     0x0110: {"dir": "S->C", "name": "ZC_SKILL_FAILED",         "desc_pt": "Falha de uso de habilidade",
              "fields": ("skill_id@2:u16", "fail@12:u8", "cause@13:u8")},
     0x0114: {"dir": "S->C", "name": "ZC_NOTIFY_SKILL",         "desc_pt": "Notificar habilidade usada"},
@@ -255,12 +289,14 @@ OPCODE_CATALOG: dict[int, dict] = {
     0x00A1: {"dir": "S->C", "name": "ZC_ITEM_DISAPPEAR",       "desc_pt": "Item desapareceu do chão"},
     # ── Itens / Loot / Equip ──────────────────────────────────────────────────
     0x0362: {"dir": "C->S", "name": "CZ_ITEM_PICKUP2",         "desc_pt": "Coletar item do chão"},
+    0x009D: {"dir": "S->C", "name": "ZC_ITEM_ENTRY",           "desc_pt": "Item no chão (visão)",
+             "fields": ("itaid@2:u32", "item_id@6:u32", "x@11:u16", "y@13:u16")},
     0x009E: {"dir": "S->C", "name": "ZC_ITEM_FALL_ENTRY",      "desc_pt": "Item caiu no chão"},
     0x0ADD: {"dir": "S->C", "name": "ZC_ITEM_FALL_ENTRY5",     "desc_pt": "Item caiu no chão (moderno)"},
     0x00A0: {"dir": "S->C", "name": "ZC_ITEM_PICKUP_ACK",      "desc_pt": "Confirmação de coleta de item",
              "fields": ("index@2:u16", "count@4:u16", "item_id@6:u16")},
     0x0B41: {"dir": "S->C", "name": "ZC_ADD_ITEM_TO_INVENTORY3", "desc_pt": "Item adicionado ao inventário",
-             "fields": ("index@2:u16", "amount@4:u16", "item_id@6:u32")},
+             "fields": ("index@2:u16", "amount@4:u16", "item_id@6:u32", "result@33:u8")},
     0x00AF: {"dir": "S->C", "name": "ZC_ITEM_THROW_ACK",       "desc_pt": "Item removido do inventário",
              "fields": ("index@2:u16", "count@4:u16")},
     0x01C8: {"dir": "S->C", "name": "ZC_USE_ITEM_ACK2",        "desc_pt": "Uso de item confirmado"},
@@ -274,13 +310,32 @@ OPCODE_CATALOG: dict[int, dict] = {
     0x0983: {"dir": "S->C", "name": "ZC_MSG_STATE_CHANGE3",    "desc_pt": "Mudança de status com tempo"},
     0x0119: {"dir": "S->C", "name": "ZC_STATE_CHANGE",         "desc_pt": "Mudança de estado de opções"},
     # ── NPC / Chat / Mapa ─────────────────────────────────────────────────────
-    0x0090: {"dir": "C->S", "name": "CZ_CONTACTNPC",           "desc_pt": "Interagir com NPC"},
+    0x0090: {"dir": "C->S", "name": "CZ_CONTACTNPC",           "desc_pt": "Interagir com NPC",
+             "fields": ("aid@2:u32", "type@6:u8")},
+    0x00B8: {"dir": "C->S", "name": "CZ_CHOOSE_MENU",          "desc_pt": "Selecionar opção de menu NPC",
+             "fields": ("aid@2:u32", "num@6:u8")},
+    0x00B9: {"dir": "C->S", "name": "CZ_REQ_NEXT_SCRIPT",      "desc_pt": "Avançar diálogo do NPC (Next)",
+             "fields": ("aid@2:u32",)},
+    0x011B: {"dir": "C->S", "name": "CZ_SELECT_WARPPOINT",     "desc_pt": "Selecionar destino de teleporte (Warp)",
+             "fields": ("skill_id@2:u16",)},
+    0x0146: {"dir": "C->S", "name": "CZ_CLOSE_DIALOG",         "desc_pt": "Fechar diálogo do NPC",
+             "fields": ("aid@2:u32",)},
+    0x00B2: {"dir": "C->S", "name": "CZ_RESTART",              "desc_pt": "Solicitar respawn / voltar ao ponto de retorno",
+             "fields": ("type@2:u8",)},
     0x00B4: {"dir": "S->C", "name": "ZC_SAY_DIALOG",           "desc_pt": "Diálogo do NPC (texto)"},
     0x00B5: {"dir": "S->C", "name": "ZC_WAIT_DIALOG",          "desc_pt": "Aguardar ação no diálogo"},
     0x00B6: {"dir": "S->C", "name": "ZC_CLOSE_DIALOG",         "desc_pt": "Fechar diálogo do NPC"},
     0x00B7: {"dir": "S->C", "name": "ZC_MENU_LIST",            "desc_pt": "Menu de opções do NPC"},
+    0x00F2: {"dir": "S->C", "name": "ZC_NOTIFY_STOREITEM_COUNTINFO", "desc_pt": "Armazém aberto / capacidade",
+             "fields": ("count@2:u16", "max@4:u16")},
+    0x00F3: {"dir": "C->S", "name": "CZ_GLOBAL_CHAT",          "desc_pt": "Mensagem de chat global"},
+    0x0364: {"dir": "C->S", "name": "CZ_MOVE_ITEM_FROM_BODY_TO_STORE", "desc_pt": "Depositar item no armazém"},
+    0x00F6: {"dir": "S->C", "name": "ZC_DELETE_ITEM_FROM_STORE", "desc_pt": "Item removido do armazém"},
+    0x00F7: {"dir": "C->S", "name": "CZ_CLOSE_STORE",          "desc_pt": "Fechar armazém"},
+    0x00F8: {"dir": "S->C", "name": "ZC_CLOSE_STORE",          "desc_pt": "Armazém fechado"},
     0x0091: {"dir": "S->C", "name": "ZC_NPCACK_MAPMOVE",       "desc_pt": "Mudar de mapa (teletransporte)"},
     0x0AC7: {"dir": "S->C", "name": "ZC_NPCACK_SERVERMOVE",    "desc_pt": "Transferência de servidor de mapa"},
+    0x0BC7: {"dir": "S->C", "name": "ZC_NOTIFY_BAN",           "desc_pt": "Desconexão / kick do servidor"},
     # ── Consulta de Nome ──────────────────────────────────────────────────────
     0x0368: {"dir": "C->S", "name": "CZ_REQNAME2",             "desc_pt": "Solicitar nome de entidade"},
     0x0095: {"dir": "S->C", "name": "ZC_ACK_REQNAME",          "desc_pt": "Resposta com nome de entidade",
@@ -296,8 +351,25 @@ OPCODE_CATALOG: dict[int, dict] = {
     0x0360: {"dir": "C->S", "name": "CZ_REQUEST_TIME2",        "desc_pt": "Keep-alive / heartbeat"},
     0x007F: {"dir": "S->C", "name": "ZC_NOTIFY_TIME",          "desc_pt": "Notificação de tempo (pong)"},
     0x0B1C: {"dir": "S->C", "name": "ZC_PING",                 "desc_pt": "Ping do servidor"},
-    # ── Inventário ────────────────────────────────────────────────────────────
+    # ── Inventário / Estado / Entidades (LATAM) ───────────────────────────────
     0x010F: {"dir": "S->C", "name": "ZC_SKILLINFO_LIST",       "desc_pt": "Lista de habilidades do personagem"},
+    0x0B08: {"dir": "S->C", "name": "ZC_INVENTORY_START",      "desc_pt": "Início da lista de inventário"},
+    0x0B09: {"dir": "S->C", "name": "ZC_INVENTORY_ITEMLIST_NORMAL", "desc_pt": "Itens consumíveis/etc do inventário"},
+    0x0B39: {"dir": "S->C", "name": "ZC_INVENTORY_ITEMLIST_EQUIP",  "desc_pt": "Equipamentos do inventário"},
+    0x0B18: {"dir": "S->C", "name": "ZC_INVENTORY_EXPANSION_INFO",  "desc_pt": "Capacidade/expansão do inventário"},
+    0x0AFF: {"dir": "S->C", "name": "ZC_NOTIFY_STANDENTRY11",  "desc_pt": "Entidade em espera (LATAM)"},
+    0x0ACB: {"dir": "S->C", "name": "ZC_LONGLONGPAR_CHANGE",   "desc_pt": "Mudança de atributo 64-bit",
+             "fields": ("var_id@2:u16",)},
+    0x01D0: {"dir": "S->C", "name": "ZC_SPIRITS",              "desc_pt": "Contagem de esferas/espíritos",
+             "fields": ("aid@2:u32", "count@6:u16")},
+    0x043F: {"dir": "S->C", "name": "ZC_MSG_STATE_CHANGE2",    "desc_pt": "Mudança de status com duração",
+             "fields": ("status_id@2:u16", "aid@4:u32", "state@8:u8")},
+    0x0A36: {"dir": "S->C", "name": "ZC_NOTIFY_HP_INFO",       "desc_pt": "Barra de HP resumida de monstro",
+             "fields": ("gid@2:u32", "hp_pct@6:u8")},
+    0x0ADE: {"dir": "S->C", "name": "ZC_OVERWEIGHT_PERCENT",   "desc_pt": "Percentual de penalidade de peso",
+             "fields": ("percent@2:u32",)},
+    0x0B05: {"dir": "S->C", "name": "ZC_ACK_REQNAMEALL",       "desc_pt": "Informações estendidas de entidade"},
+    0x0131: {"dir": "S->C", "name": "ZC_STORE_ENTRY",          "desc_pt": "Entrada de loja/vending no chão"},
 }
 
 # Variáveis de parâmetro ZC_PAR_CHANGE
@@ -345,6 +417,8 @@ def log_packet(direction: str, opcode: int, data: bytes | bytearray) -> None:
     """Emite linha de log semântico para um pacote C->S ou S->C."""
     if opcode in KEEPALIVE_OPCODES and not log_keepalive_packets:
         return
+    if opcode in NOISY_OPCODES and not log_verbose_packets:
+        return
     if direction == "S->C" and not log_sc_packets:
         return
     info = OPCODE_CATALOG.get(opcode)
@@ -373,12 +447,12 @@ PACKET_CATALOG_PATH = Path(__file__).with_name("packet_catalog.json")
 
 # Pares âncora conhecidos para localizar a árvore interna std::map do Ragexe
 _ANCHOR_PAIRS: list[tuple[int, int]] = [
-    (0x007D, 2), (0x0080, 7), (0x0187, 6), (0x0360, 6), (0x0110, 14), (0x00C0, 8),
+    (0x007D, 2), (0x0080, 7), (0x0187, 6), (0x0360, 6), (0x0110, 14), (0x00C0, 7),
 ]
 
 # Baseline de tamanhos confirmados (sobrescreve cache)
 _BASELINE_SIZES: dict[int, int] = {
-    0x0110: 14, 0x00C0: 8, 0x00E6: 4, 0x01AC: 7,
+    0x0110: 14, 0x00C0: 7, 0x00E6: 4, 0x01AC: 7,
     0x0100: 8, 0x001D: 10, 0x01B0: 16,
 }
 
@@ -489,6 +563,64 @@ def _scan_ragexe_packet_lengths(pid: int) -> dict[int, int] | None:
         k32.CloseHandle(h)
     except Exception as exc:
         print(f"[PacketScan] Erro na varredura de memória: {exc}", flush=True)
+    return None
+
+
+def read_ragexe_map_name(pid: int | None, known_maps: set[str] | None = None) -> str | None:
+    """Lê de forma somente-leitura o nome do mapa atual (<mapa>.rsw/.gat) na memória do Ragexe.exe."""
+    if not pid:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        h = k32.OpenProcess(0x0010, False, int(pid))  # PROCESS_VM_READ
+        if not h:
+            return None
+
+        class MEMORY_BASIC_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("BaseAddress", ctypes.c_ulonglong),
+                ("AllocationBase", ctypes.c_ulonglong),
+                ("AllocationProtect", wintypes.DWORD),
+                ("PartitionId", wintypes.WORD),
+                ("RegionSize", ctypes.c_ulonglong),
+                ("State", wintypes.DWORD),
+                ("Protect", wintypes.DWORD),
+                ("Type", ctypes.DWORD),
+            ]
+
+        k32.VirtualQueryEx.argtypes = (
+            wintypes.HANDLE, ctypes.c_void_p, ctypes.POINTER(MEMORY_BASIC_INFORMATION), ctypes.c_size_t
+        )
+        k32.VirtualQueryEx.restype = ctypes.c_size_t
+        mbi = MEMORY_BASIC_INFORMATION()
+        addr = 0
+        pat = re.compile(rb"(?:^|[\x00/\\])([a-z0-9_]{3,16})\.(?:rsw|gat)\x00")
+        counts: dict[str, int] = {}
+        try:
+            while k32.VirtualQueryEx(h, ctypes.c_void_p(addr), ctypes.byref(mbi), ctypes.sizeof(mbi)):
+                if mbi.State == 0x1000 and mbi.Protect in (0x04, 0x02) and 0x1000 <= mbi.RegionSize <= 0x400000:
+                    chunk = _rpm_read(h, mbi.BaseAddress, min(mbi.RegionSize, 1 << 20))
+                    if chunk:
+                        for m in pat.finditer(chunk):
+                            cand = m.group(1).decode("ascii", errors="ignore").lower()
+                            if cand in ("data", "texture", "model", "sprite", "effect", "default"):
+                                continue
+                            if known_maps is not None and cand not in known_maps:
+                                continue
+                            counts[cand] = counts.get(cand, 0) + 1
+                addr = mbi.BaseAddress + mbi.RegionSize
+                if addr >= 0x7FFFFFFFFFFFFFFF:
+                    break
+        finally:
+            k32.CloseHandle(h)
+        if counts:
+            return max(counts.items(), key=lambda item: item[1])[0]
+    except Exception:
+        pass
     return None
 
 
@@ -1023,7 +1155,7 @@ class _OutboundOpcodes:
                 return
             if len(self.buffer) - offset < size:
                 break
-            if opcode in (0x007D, 0x0085, 0x035F, 0x0437, 0x0438, 0x0436):
+            if opcode in (0x007D, 0x0085, 0x035F, 0x0366, 0x0437, 0x0438, 0x0436):
                 self.on_combat_packet(opcode, self.buffer[offset:offset + size])
                 log_packet("C->S", opcode, self.buffer[offset:offset + size])
                 state = "processado pelo manipulador de combate"
@@ -1180,7 +1312,7 @@ class Track:
         for start, end in zip(points, points[1:]):
             dx, dy = abs(end[0] - start[0]), abs(end[1] - start[1])
             if (dx, dy) == (1, 1):
-                distance = 1.4142
+                distance = math.sqrt(2.0)
             else:
                 distance = math.hypot(dx, dy)
             if not distance:
@@ -1261,6 +1393,9 @@ class Entity:
     gid: int = 0
     move_start_ts: float = 0.0
     objecttype: int | None = None
+    owner_other: bool = False
+    owner_aid: int | None = None
+    source_mob_id: int | None = None
 
     @property
     def is_portal(self):
@@ -1283,6 +1418,8 @@ class World:
         self.aid_to_gid = {}
         self.vanished_gids = deque(maxlen=256)
         self._entity_speed_cache: dict[int, int] = {}
+        self._entity_last_activity: dict[int, float] = {}
+        self._deferred_fov_until: dict[int, float] = {}
         self.mobs_damaged_by_me = {}
         self.mobs_damaged_by_others = {}
         self._player_attacked_mobs = {}
@@ -1290,6 +1427,10 @@ class World:
         self.last_invite_popup_ts = 0.0
         self.locked_combat_mob_gid = None
         self.entity_names = {}   # aid -> str (nome real do NPC/player)
+        self.npcs = {}           # aid -> Entity (todos os NPCs visíveis)
+        self.players = {}        # aid -> Entity (jogadores visíveis)
+        self.mobs = {}           # aid -> Entity (monstros visíveis)
+        self.portals: dict[str, set[tuple[int, int]]] = {}  # mapa normalizado -> {(x, y), ...}
         try:
             cached = json.loads(NPC_NAMES_PATH.read_text(encoding="utf-8"))
             self.npc_names = {
@@ -1307,6 +1448,9 @@ class World:
         except (OSError, ValueError, AttributeError):
             self.kafras_discovered = {}
         self.last_pickup_ack = None
+        self.last_pickup_request = None
+        self.last_item_disappear_ts = 0.0
+        self.last_item_disappear_gid = None
         self.vending_aids = set()  # aids com loja de venda ativa
         self.vending_window_open = False
         self.vending_opened_ts = 0.0
@@ -1323,6 +1467,8 @@ class World:
         self.npc_dialog_active = False
         self.npc_dialog_last_ts = 0.0
         self.npc_dialog_opcode = 0
+        self.storage_pin_requested = False
+        self.storage_pin_result = None
         self.dialog_menu_options = []
         self.dialog_menu_raw_options = []
         self.dialog_menu_seq = 0
@@ -1343,6 +1489,8 @@ class World:
         }
         self.on_player_move_callback = None
         self.on_map_change_callback = None
+        self.on_server_move_callback = None
+        self.on_map_accept_callback = None
         self.last_warp_from = None
         self.warp_intent_callback = None
         self._warp_context = ((), False)
@@ -1411,7 +1559,9 @@ class World:
 
     def _remember_kafra(self, npc, name):
         npc.is_kafra = is_kafra(npc.catalog_id, name)
-        if not npc.is_kafra or not self.map:
+        name_cf = (name or "").casefold()
+        is_actual_kafra = "kafra" in name_cf or npc.catalog_id in range(112, 118)
+        if not is_actual_kafra or not self.map:
             return
         x, y = map(int, npc.track.target)
         row = {"x": x, "y": y, "name": name or "Kafra", "job": npc.catalog_id}
@@ -1544,6 +1694,8 @@ class World:
     def _mark_player_dead(self):
         if not self.player_is_dead:
             self.last_player_death_ts = time.monotonic()
+            if self.map:
+                self.last_death_map = self.map
         self.player_is_dead = True
         self.player_is_sitting = False
         self._sync_player_status()
@@ -1562,7 +1714,12 @@ class World:
         if not map_name:
             return {}
         m = str(map_name).lower().removesuffix(".gat").removesuffix(".rsw").strip()
-        candidates = [Path(f"heatmap_{m}.json"), Path(__file__).parent / f"heatmap_{m}.json"]
+        candidates = [
+            Path("data") / "heatmaps" / f"heatmap_{m}.json",
+            Path(__file__).parent / "data" / "heatmaps" / f"heatmap_{m}.json",
+            Path(f"heatmap_{m}.json"),
+            Path(__file__).parent / f"heatmap_{m}.json",
+        ]
         for p in candidates:
             if p.is_file():
                 try:
@@ -1577,8 +1734,9 @@ class World:
         if not map_name:
             return
         m = str(map_name).lower().removesuffix(".gat").removesuffix(".rsw").strip()
-        p = Path(f"heatmap_{m}.json")
+        p = Path("data") / "heatmaps" / f"heatmap_{m}.json"
         try:
+            p.parent.mkdir(parents=True, exist_ok=True)
             payload = {
                 "map": m,
                 "sectors": dict(self.heatmap_data),
@@ -1781,11 +1939,17 @@ class World:
             self.last_player_attacker_gid = None
             self.pending_pickup = None
             self.last_pickup_ack = None
+            self.last_pickup_request = None
+            self.last_item_disappear_ts = 0.0
+            self.last_item_disappear_gid = None
             self.farm_target_gid = None
             self.last_removed_farm_target = None
             self.player_sp = 0
             self.player_max_sp = 0
             self.entities = {}
+            self.npcs = {}
+            self.players = {}
+            self.mobs = {}
             self.aid_to_gid.clear()
             self.vanished_gids.clear()
             self._entity_speed_cache.clear()
@@ -1804,6 +1968,8 @@ class World:
             self.player_move_pkt_count = 0
             self.npc_dialog_active = False
             self.npc_dialog_opcode = 0
+            self.storage_pin_requested = False
+            self.storage_pin_result = None
             self.dialog_menu_options = []
             self.dialog_menu_raw_options = []
             self.dialog_npc_id = 0
@@ -1836,6 +2002,9 @@ class World:
 
     def _remove_entity(self, entity_id, *, reason=None, vanish_type=None):
         self._entity_speed_cache.pop(entity_id, None)
+        self.npcs.pop(entity_id, None)
+        self.players.pop(entity_id, None)
+        self.mobs.pop(entity_id, None)
         ent = self.entities.pop(entity_id, None)
         if ent is not None:
             for alias in (entity_id, ent.gid):
@@ -1858,14 +2027,26 @@ class World:
         if self.farm_target_gid == entity_id:
             self.farm_target_gid = None
 
+    def _touch_entity_activity(self, *entity_ids: int, now: float | None = None) -> None:
+        ts = time.monotonic() if now is None else float(now)
+        for eid in entity_ids:
+            if eid:
+                self._entity_last_activity[eid] = ts
+                self._deferred_fov_until.pop(eid, None)
+
     def _clear_map_entities(self, reason):
         for entity_id, entity in tuple(self.entities.items()):
             if entity.kind == "mob":
                 self._remove_entity(entity_id, reason=reason)
         self.entities.clear()
+        self.npcs.clear()
+        self.players.clear()
+        self.mobs.clear()
         self.aid_to_gid.clear()
         self.vanished_gids.clear()
         self._entity_speed_cache.clear()
+        self._entity_last_activity.clear()
+        self._deferred_fov_until.clear()
 
     def _record_vanished_gid(self, *ids):
         for entity_id in ids:
@@ -1952,6 +2133,13 @@ class World:
 
     def snapshot(self, *, include_dialog=False, include_warp=False):
         with self.lock:
+            if self._deferred_fov_until:
+                now_m = time.monotonic()
+                expired = [eid for eid, dl in self._deferred_fov_until.items() if now_m >= dl]
+                for eid in expired:
+                    self._deferred_fov_until.pop(eid, None)
+                    self._remove_entity(eid, reason="saída de visão expirada (3.5s sem atividade)", vanish_type=0)
+                    self._record_vanished_gid(eid)
             frame_time = time.perf_counter()
             player_cell = self.player.cell(frame_time) if self.player else None
             can_prune = player_cell is not None and min(player_cell) > 0 and not self.is_map_loading
@@ -2013,7 +2201,7 @@ class World:
         with self.lock:
             if opcode == 0x007D and self._map_loading_pending:
                 self._clear_map_entities("confirmação de carregamento de mapa (0x007D)")
-                self._map_loading_until = now + 1.0
+                self._map_loading_until = 0.0
                 self.last_map_ready_ts = now
                 self._map_loading_pending = False
             elif opcode == 0x0437 and len(data) >= 7:
@@ -2057,6 +2245,8 @@ class World:
                 self.last_cs_skill_packet = (now, opcode, skill_id, 0)
                 if self.player_max_sp > 0:
                     self._pending_skill_sp_sample = (skill_id, self.player_sp, now)
+            elif opcode == 0x0362 and len(data) >= 6:
+                self.last_pickup_request = (u32(data, 2), now)
             elif opcode in (0x0085, 0x035F) and len(data) >= 5:
                 self.last_move_ts = now
                 if (len(data) in (5, 6) and self.player is not None
@@ -2098,7 +2288,9 @@ class World:
             dialog.update(text=text, text_ts=now, text_npc_gid=npc_id)
         if opcode == 0x00B7:
             decoded_text = _decode_npc_dialog_text(data, prefer_utf8=True)
-            raw_options = [option.replace("\x00", "").strip() for option in decoded_text.split(":")]
+            raw_options = [re.sub(r"^[\x00-\x1f]+", "", option).strip() for option in decoded_text.split(":")]
+            while raw_options and not raw_options[0]:
+                raw_options.pop(0)
             while raw_options and not raw_options[-1]:
                 raw_options.pop()
             self.dialog_menu_raw_options = raw_options
@@ -2115,11 +2307,16 @@ class World:
         self.npc_dialog_active = opcode != 0x00B6
         self.npc_dialog_last_ts = now
         self.npc_dialog_opcode = opcode
+        if opcode == 0x00B6:
+            self.storage_pin_result = None
         dialog.update(
             open=self.npc_dialog_active, active=self.npc_dialog_active,
             type=("say", "wait", "closed", "menu")[opcode - 0x00B4],
             opcode=opcode, seq=dialog.get("seq", 0) + 1, npc_gid=npc_id, npc_id=npc_id,
-            options=self.dialog_menu_options, last_ts=time.perf_counter(), last_update=now,
+            options=self.dialog_menu_options, raw_options=self.dialog_menu_raw_options,
+            dialog_has_close=(opcode == 0x00B6),
+            dialog_menu_seq=self.dialog_menu_seq,
+            last_ts=time.perf_counter(), last_update=now,
         )
 
     def consume(self, opcode, data):
@@ -2142,39 +2339,56 @@ class World:
         dead = min(nearby, key=lambda row: (not row["by_me"], math.dist(cell, row["cell"]), -row["time"]),
                    default=None)
         if dead and dead["by_me"]:
-            return "MINE", False
-        return "FREE", bool(dead and dead["by_others"])
+            return "MINE", False, None
+        attacker_aid = dead.get("last_attacker_aid") if dead else None
+        known_other_player = (
+            attacker_aid is not None
+            and attacker_aid >= 100000
+            and not self.is_self_entity(attacker_aid, attacker_aid)
+            and self.entity("player", attacker_aid) is not None
+        )
+        if dead and (dead["by_others"] or known_other_player):
+            return "OTHER", True, attacker_aid if known_other_player else None
+        return "FREE", False, None
 
     def _record_pickup_denied(self, now):
-        if self.pending_pickup is None:
+        target_gid = None
+        if self.pending_pickup is not None:
+            target_gid = self.pending_pickup[0]
+            self.pending_pickup = None
+        elif self.last_pickup_request is not None:
+            target_gid = self.last_pickup_request[0]
+        if target_gid is None:
             return
-        gid, clicked_at, retry_delay = self.pending_pickup
-        if now - clicked_at > 1.75:
-            return
-        self.pending_pickup = None
-        self.last_pickup_ack = (gid, now, 53)
-        if drop := self.entity("drop", gid):
-            drop.retry_after = max(drop.retry_after, time.time() + retry_delay)
+        self.last_pickup_ack = (target_gid, now, 53)
+        if drop := self.entity("drop", target_gid):
+            drop.owner_other = True
+            drop.ownership = "OTHER"
+            drop.suspected_other_owner = True
 
     def _update_drop_owner(self, drop):
-        ownership, suspected = self._classify_drop(drop.track.target)
+        ownership, is_other, owner_aid = self._classify_drop(drop.track.target)
         if drop.ownership == "MINE" and ownership != "MINE":
             return
-        if ownership == "MINE" and drop.suspected_other_owner:
+        if ownership == "MINE":
+            drop.owner_other = False
+            drop.owner_aid = self.account_id or self.player_id
+            drop.suspected_other_owner = False
             drop.retry_after = 0.0
             drop.unreachable_until = 0.0
-        if suspected and not drop.suspected_other_owner:
+        elif is_other:
+            drop.owner_other = True
+            drop.owner_aid = owner_aid
             drop.unreachable_until = 0.0
-            if self.drop_is_priority is None or not self.drop_is_priority(drop.catalog_id):
-                drop.retry_after = max(drop.retry_after, time.time() + 3.5)
         drop.ownership = ownership
-        drop.suspected_other_owner = suspected
 
     def _apply(self, opcode, data):
         if opcode == 0x0283:
             self.account_id = self.player_id = u32(data, 2)
             self._sync_player_status()
         elif opcode in ACCEPT:
+            self._map_loading_pending = False
+            self._map_loading_until = time.monotonic() + 0.8
             self._player_attacked_mobs.clear()
             self.last_attack_target_id = self.last_attack_action = None
             self.last_attack_ts = self.last_move_ts = 0.0
@@ -2185,6 +2399,8 @@ class World:
             self.storage_items.clear()
             self.npc_dialog_active = False
             self.npc_dialog_opcode = 0
+            self.storage_pin_requested = False
+            self.storage_pin_result = None
             self.dialog_menu_options = []
             self.dialog_menu_raw_options = []
             self.dialog_npc_id = 0
@@ -2209,8 +2425,18 @@ class World:
                     self.on_map_change_callback(self.map, self.current_map)
                 except Exception:
                     pass
+            if opcode in ACCEPT and self.on_map_accept_callback is not None:
+                try:
+                    self.on_map_accept_callback()
+                except Exception:
+                    pass
+            if (opcode == 0x0091 or opcode == 0x0AC7) and self.on_server_move_callback is not None:
+                try:
+                    self.on_server_move_callback(name)
+                except Exception:
+                    pass
         elif opcode == 0x0091:
-            self._map_loading_pending = self.active_server is not None
+            self._map_loading_pending = True
             self._map_loading_until = time.monotonic() + 2.0
             self.predicted_player = None
             raw_name = extract_map_from_packet(data, 2)
@@ -2230,6 +2456,9 @@ class World:
                 self._sync_player_status()
             self.pending_pickup = None
             self.last_pickup_ack = None
+            self.last_pickup_request = None
+            self.last_item_disappear_ts = 0.0
+            self.last_item_disappear_gid = None
             self._clear_map_entities("mudança de mapa ou teleporte (0x0091)")
             self.farm_target_gid = None
             self.recent_dead_mobs.clear()
@@ -2246,6 +2475,8 @@ class World:
             self.storage_items.clear()
             self.npc_dialog_active = False
             self.npc_dialog_opcode = 0
+            self.storage_pin_requested = False
+            self.storage_pin_result = None
             self.dialog_menu_options = []
             self.dialog_menu_raw_options = []
             self.dialog_npc_id = 0
@@ -2265,13 +2496,23 @@ class World:
                     self.on_map_change_callback(self.map, self.current_map)
                 except Exception:
                     pass
+            if opcode in ACCEPT and self.on_map_accept_callback is not None:
+                try:
+                    self.on_map_accept_callback()
+                except Exception:
+                    pass
+            if (opcode == 0x0091 or opcode == 0x0AC7) and self.on_server_move_callback is not None:
+                try:
+                    self.on_server_move_callback(name)
+                except Exception:
+                    pass
             if len(data) >= 22:
                 x = u16(data, 18)
                 y = u16(data, 20)
                 self._set_player_track(Track.stationary((x, y)))
                 self.last_map_arrival = (name, (x, y), time.monotonic())
         elif opcode in MAP_TRANSFER:
-            self._map_loading_pending = self.active_server is not None
+            self._map_loading_pending = True
             self._map_loading_until = time.monotonic() + 2.0
             self.predicted_player = None
             self._player_attacked_mobs.clear()
@@ -2285,6 +2526,9 @@ class World:
             self.current_map = f"{name}.gat" if name else None
             self.pending_pickup = None
             self.last_pickup_ack = None
+            self.last_pickup_request = None
+            self.last_item_disappear_ts = 0.0
+            self.last_item_disappear_gid = None
             self._clear_map_entities(f"transferência de mapa (0x{opcode:04X})")
             self.last_attack_target_id = self.last_attack_action = None
             self.last_attack_ts = self.last_move_ts = 0.0
@@ -2294,6 +2538,8 @@ class World:
             self.storage_items.clear()
             self.npc_dialog_active = False
             self.npc_dialog_opcode = 0
+            self.storage_pin_requested = False
+            self.storage_pin_result = None
             self.dialog_menu_options = []
             self.dialog_menu_raw_options = []
             self.dialog_npc_id = 0
@@ -2313,6 +2559,16 @@ class World:
                     self.on_map_change_callback(self.map, self.current_map)
                 except Exception:
                     pass
+            if opcode in ACCEPT and self.on_map_accept_callback is not None:
+                try:
+                    self.on_map_accept_callback()
+                except Exception:
+                    pass
+            if (opcode == 0x0091 or opcode == 0x0AC7) and self.on_server_move_callback is not None:
+                try:
+                    self.on_server_move_callback(name)
+                except Exception:
+                    pass
             if len(data) >= 22:
                 x = u16(data, 18)
                 y = u16(data, 20)
@@ -2324,6 +2580,34 @@ class World:
             self._sync_player_status()
         elif 0x00B4 <= opcode <= 0x00B7:
             self._apply_npc_dialog(opcode, data)
+        elif opcode in (0x01D4, 0x023A):
+            now = time.monotonic()
+            flag = u16(data, 2) if len(data) >= 4 else 0
+            self.storage_pin_requested = True
+            self.storage_pin_flag = flag
+            self.storage_pin_result = None
+            self.npc_dialog_active = True
+            self.npc_dialog_last_ts = now
+            self.npc_dialog_opcode = opcode
+            self.npc_dialog.update(
+                open=True, active=True, type="storage_pin", opcode=opcode,
+                seq=self.npc_dialog.get("seq", 0) + 1,
+                last_ts=time.perf_counter(), last_update=now,
+            )
+            if opcode == 0x023A:
+                print(
+                    f"[TCP S->C] 0x023A (4B) | ZC_REQ_STORE_PASSWORD | flag={flag}",
+                    flush=True,
+                )
+        elif opcode == 0x023C:
+            self.storage_pin_requested = False
+            pin_type = u16(data, 2) if len(data) >= 4 else 0
+            pin_result = u16(data, 4) if len(data) >= 6 else 0
+            self.storage_pin_result = pin_result
+            print(
+                f"[TCP S->C] 0x023C (6B) | ZC_ACK_STORE_PASSWORD | type={pin_type} result={pin_result}",
+                flush=True,
+            )
         elif opcode in (0x00C4, 0x00C6):
             now = time.monotonic()
             npc_gid = u32(data, 2) if opcode == 0x00C4 and len(data) >= 6 else self.npc_dialog.get("npc_gid", 0)
@@ -2390,7 +2674,13 @@ class World:
                     if value == 0:
                         self._mark_player_dead()
                     else:
-                        self.player_is_dead = False
+                        now_hp = time.monotonic()
+                        if (
+                            not self.player_is_dead
+                            or self.last_map_warp_ts > self.last_player_death_ts
+                            or (now_hp - self.last_player_death_ts) >= 1.5
+                        ):
+                            self.player_is_dead = False
                         self._sync_player_status()
                 elif var_id == 6:
                     self.player_max_hp = int(value)
@@ -2444,6 +2734,7 @@ class World:
                         self.get_gat(), previous=self.player,
                     ))
                 elif ent is not None and ent.kind != "drop" and target_id not in self.vanished_gids:
+                    self._touch_entity_activity(aid, target_id)
                     speed = self._entity_speed_cache.get(target_id, ent.speed)
                     track = Track.walking(movement(data, 6), speed, started, self.get_gat(), previous=ent.track)
                     self.entities[target_id] = replace(
@@ -2517,6 +2808,7 @@ class World:
                             self.steal_confirmed_targets.add(real_dst)
                     # ── Parte 3: ZC_USE_SKILL2 / ZC_USESKILL_ACK — registra início de conjuração ──
                     if opcode in (0x07FB, 0x013E) and len(data) >= 20:
+                        self.last_player_attack_ts = now
                         try:
                             _sk = u16(data, 14)
                             _cast_ms = struct.unpack_from("<I", data, 16)[0]
@@ -2530,8 +2822,10 @@ class World:
                     if dealt_damage and mob_ent is not None:
                         self.mobs_damaged_by_me[real_dst] = now
                         self.mobs_damaged_by_me[dst_id] = now
+                        self._touch_entity_activity(real_dst, dst_id, now=now)
                     if mob_ent is not None:
                         self.locked_combat_mob_gid = mob_gid
+                        self._touch_entity_activity(mob_gid, real_dst, dst_id, now=now)
                 elif (mob_ent is not None and dealt_damage and src_id >= 100000
                       and self.player_id is not None and self.player_id >= 100000
                       and (real_src not in self.entities or self.entity("player", real_src) is not None)):
@@ -2549,6 +2843,7 @@ class World:
                     src_mob_ent = self.entity("mob", real_src)
                     src_mob_gid = real_src
                     if src_mob_ent is not None:
+                        self._touch_entity_activity(src_mob_gid, src_id, now=now)
                         if self.locked_combat_mob_gid is None:
                             self.locked_combat_mob_gid = src_mob_gid
                         if opcode in (0x008A, 0x02E1, 0x08C8):
@@ -2604,6 +2899,7 @@ class World:
             if opcode == 0x00F2 and len(data) >= 6:
                 self.storage_capacity = (u16(data, 2), u16(data, 4))
                 self.storage_open = True
+                self.storage_pin_requested = False
             now_mono = time.monotonic()
             if (opcode == 0x0B18 and not self.storage_open and not self.pending_pickup
                     and self._last_steal_cast is not None):
@@ -2729,6 +3025,7 @@ class World:
                             "cell": mob_cell,
                             "by_me": by_me,
                             "by_others": by_others,
+                            "last_attacker_aid": getattr(mob, "last_attacker_gid", None) if mob else None,
                             "near_player": near_player,
                             "time": now,
                             "kill_ts": time.strftime("%H:%M:%S"),
@@ -2736,12 +3033,29 @@ class World:
                         if len(self.recent_dead_mobs) > 40:
                             self.recent_dead_mobs.pop(0)
                         for drop in self.entities.values():
-                            if (drop.kind == "drop" and now - drop.created_at <= 2.0
-                                    and math.dist(drop.track.target, mob_cell) <= 3.0):
-                                self._update_drop_owner(drop)
+                            if (drop.kind == "drop" and now - drop.created_at <= 3.0
+                                    and math.dist(drop.track.target, mob_cell) <= 4.0):
+                                if drop.source_mob_id is None and mob and mob.catalog_id:
+                                    drop.source_mob_id = int(mob.catalog_id)
+                                if now - drop.created_at <= 2.0 and math.dist(drop.track.target, mob_cell) <= 3.0:
+                                    self._update_drop_owner(drop)
                     for entity_id in ids:
                         self.mobs_damaged_by_me.pop(entity_id, None)
                         self.mobs_damaged_by_others.pop(entity_id, None)
+                    if vanish_type == 0:
+                        now_v = time.monotonic()
+                        is_combat_target = any(
+                            tid in (self.locked_combat_mob_gid, self.farm_target_gid, self.last_player_attacker_gid)
+                            for tid in (gid, real_gid)
+                            if tid is not None
+                        )
+                        last_act = max(
+                            self._entity_last_activity.get(real_gid, 0.0),
+                            self._entity_last_activity.get(gid, 0.0),
+                        )
+                        if is_combat_target and (now_v - last_act) < 2.0:
+                            self._deferred_fov_until[real_gid] = last_act + 3.5
+                            return
                     vanish_reason = {
                         0: "saída de visão",
                         1: "morte confirmada",
@@ -2779,11 +3093,21 @@ class World:
                             self.recent_seen_drops.pop(0)
                 self.vending_aids.discard(gid)
                 self.vending_aids.discard(real_gid)
-                if opcode == 0x00A1 and drop_ent is not None:
-                    drop_gid = real_gid if self.entity("drop", real_gid) is not None else gid
-                    self._remove_entity(drop_gid)
+                if opcode == 0x00A1:
+                    self.last_item_disappear_ts = time.monotonic()
+                    self.last_item_disappear_gid = real_gid
+                    if drop_ent is not None:
+                        drop_gid = real_gid if self.entity("drop", real_gid) is not None else gid
+                        self._remove_entity(drop_gid)
+                    else:
+                        self._remove_entity(real_gid)
+                        if gid != real_gid:
+                            self._remove_entity(gid)
+                    self._record_vanished_gid(gid, real_gid)
                     if self.pending_pickup and self.pending_pickup[0] in (gid, real_gid):
                         self.pending_pickup = None
+                    if self.last_pickup_request and self.last_pickup_request[0] in (gid, real_gid):
+                        self.last_pickup_request = None
         elif opcode in PICKUP_ACK:
             trailing, wide_size = PICKUP_ACK[opcode]
             result_offset = len(data) - trailing - 1
@@ -2820,7 +3144,21 @@ class World:
                 elif fail in (2, 4):  # Sobrepeso ou ausência de slot, se a prevenção não disparou.
                     self.inventory_pickup_blocked = True
                 now = time.monotonic()
-                if self.pending_pickup:
+                if index == 0 and count == 0 and nameid == 0:
+                    req_gid = None
+                    if self.pending_pickup:
+                        req_gid = self.pending_pickup[0]
+                        self.pending_pickup = None
+                    elif self.last_pickup_request:
+                        req_gid = self.last_pickup_request[0]
+                        self.last_pickup_request = None
+                    if req_gid is not None:
+                        self.last_pickup_ack = (req_gid, now, fail or 53)
+                        if drop := self.entity("drop", req_gid):
+                            drop.owner_other = True
+                            drop.ownership = "OTHER"
+                            drop.suspected_other_owner = True
+                elif self.pending_pickup:
                     gid, clicked_at, retry_delay = self.pending_pickup
                     drop = self.entity("drop", gid)
                     if now - clicked_at <= 1.75 and (drop is None or nameid in (0, drop.catalog_id)):
@@ -2829,7 +3167,9 @@ class World:
                         if not fail and drop and nameid == drop.catalog_id and index >= 2 and count:
                             self._remove_entity(gid)
                         elif fail and drop and (opcode == 0x00A0 or fail not in (2, 4)):
-                            drop.retry_after = max(drop.retry_after, time.time() + retry_delay)
+                            drop.owner_other = True
+                            drop.ownership = "OTHER"
+                            drop.suspected_other_owner = True
                 self.recent_picked_items.append({
                     "item_id": nameid,
                     "count": max(1, count),
@@ -2865,11 +3205,16 @@ class World:
                     skill_id = u16(data, pos)
                     level = u16(data, pos + 6)
                     sp_cost = u16(data, pos + 8)
+                    skill_range = u16(data, pos + 10)
+                    raw_name = data[pos + 12 : pos + 36].split(b"\x00", 1)[0]
+                    skill_name = raw_name.decode("cp1252", errors="replace").strip()
                     if skill_id:
                         self.skill_info[skill_id] = {
                             "skill_id": skill_id,
                             "level": level,
                             "sp_cost": sp_cost,
+                            "range": skill_range,
+                            "name": skill_name,
                         }
                         if sp_cost > 0:
                             self.learned_skill_sp_cost[skill_id] = sp_cost
@@ -2985,6 +3330,10 @@ class World:
         cnt = 1
 
         if opcode in (0x009E, 0x084B, 0x0ADD):
+            # 0x0ADD (24B, ZC_ITEM_FALL_ENTRY5):
+            #   2..5=ITAID(u32), 6..9=ITID(u32), 10..11=type(u16), 12=IsIdentified(u8),
+            #   13..14=x(u16), 15..16=y(u16), 17=subX(u8), 18=subY(u8), 19..20=count(u16),
+            #   21=showdropeffect(u8), 22..23=dropeffectmode(u16) — não traz owner_aid.
             legacy_size = {0x009E: 17, 0x084B: 19, 0x0ADD: 22}[opcode]
             if len(data) >= legacy_size:
                 wide = len(data) >= legacy_size + 2
@@ -3059,8 +3408,17 @@ class World:
                     self._remove_entity(aid)
                 elif aid in self.entities:
                     return
+                src_mob_id = None
+                best_dist = 4.01
+                for dead in reversed(self.recent_dead_mobs):
+                    if now - dead.get("time", 0.0) > 3.0:
+                        continue
+                    d_mob = math.dist(dead.get("cell", (0, 0)), cell)
+                    if d_mob <= best_dist and dead.get("catalog_id"):
+                        best_dist = d_mob
+                        src_mob_id = int(dead["catalog_id"])
                 drop = Entity("drop", item, Track.stationary(cell), max(1, cnt),
-                              created_at=now, last_seen_ts=now)
+                              created_at=now, last_seen_ts=now, source_mob_id=src_mob_id)
                 self._update_drop_owner(drop)
                 self.entities[aid] = drop
                 self.recent_seen_drops.append({
@@ -3077,29 +3435,43 @@ class World:
     # Testamos candidatos [63, 65, 67] e salvamos o que produz (x,y) dentro de ±25 do jogador
 
     def _detect_posdir_offset(self, data, candidates, *, walking, track=None):
-        if not self.player:
-            return None
-        player_cell = self.player.cell()
+        player_cell = self.player.cell() if self.player else None
         previous = track.cell() if track else None
         gat = self.get_gat()
+        max_w = gat.width if gat else 512
+        max_h = gat.height if gat else 512
         ranked = []
         for preference, offset in enumerate(dict.fromkeys(candidates)):
-            limit = offset + (9 if walking else 3)
+            if offset < 0:
+                continue
+            limit = offset + (10 if walking else 3)
             if len(data) < limit:
                 continue
             cells = movement(data, offset + 4) if walking else (position(data, offset),)
-            if any(not (0 <= x < (gat.width if gat else 1024) and 0 <= y < (gat.height if gat else 1024))
-                   for x, y in cells):
+            if any(not (0 < x < max_w and 0 < y < max_h) for x, y in cells):
                 continue
             if walking and math.dist(*cells) > 25:
                 continue
-            distance = min(math.dist(cell, player_cell) for cell in cells)
-            if distance > 30:
-                continue
             if not walking and (data[offset + 2] & 0x0F) > 7:
                 continue
-            continuity = min(math.dist(cell, previous) for cell in cells) if previous else distance
-            ranked.append((continuity, distance, preference, offset))
+            walkable_penalty = 0
+            if gat is not None:
+                walk_fn = getattr(gat, "is_walkable", None)
+                if callable(walk_fn):
+                    try:
+                        if any(not walk_fn(int(x), int(y)) for x, y in cells):
+                            walkable_penalty = 1
+                    except Exception:
+                        pass
+            if player_cell is not None:
+                distance = min(math.dist(cell, player_cell) for cell in cells)
+                if distance > 30:
+                    continue
+                continuity = min(math.dist(cell, previous) for cell in cells) if previous else distance
+                ranked.append((walkable_penalty, continuity, distance, preference, offset))
+            else:
+                continuity = min(math.dist(cell, previous) for cell in cells) if previous else 0.0
+                ranked.append((walkable_penalty, continuity, preference, offset))
         best = min(ranked, default=None)
         return best[-1] if best else None
 
@@ -3166,15 +3538,26 @@ class World:
             if wide_layout and obj_type != 0:
                 previous = (self.entity("npc", entity_id) or self.entity("warp", entity_id)
                             or self.entity("mob", entity_id))
+                tail_off = len(data) - (34 if walking else 27)
+                candidates = (
+                    (tail_off, 62, base_offset, 61, 63, 64, 65, 66, 67, 69, 71)
+                    if walking
+                    else (tail_off, base_offset, 61, 63, 65, 67, 69, 71)
+                )
                 detected = self._detect_posdir_offset(
-                    data, (base_offset, 63, 65, 67), walking=walking,
+                    data, candidates, walking=walking,
                     track=previous.track if previous else None)
                 if detected is not None:
                     effective_offset = detected
                     signature = (opcode, len(data), detected)
                     if signature not in self._seen_posdir_layouts and len(self._seen_posdir_layouts) < 12:
                         self._seen_posdir_layouts.add(signature)
-                        print(f"[Feed] PosDir {detected} no pacote 0x{opcode:04X} de {len(data)} bytes.", flush=True)
+                        move_dbg = f" (move_off={detected + 4})" if walking else ""
+                        print(f"[Feed] PosDir {detected}{move_dbg} no pacote 0x{opcode:04X} de {len(data)} bytes.", flush=True)
+                elif len(data) >= 90:
+                    fallback_off = len(data) - (34 if walking else 27)
+                    if fallback_off >= 55:
+                        effective_offset = fallback_off
 
         if not entity_id:
             return
@@ -3182,13 +3565,26 @@ class World:
             self._remove_entity(entity_id)
             return
 
+        is_valid_mob_job = (1001 <= job <= 3999) or (job >= 20000)
         kind = None
-        if opcode in CANONICAL_UNIT_OPCODES or obj_type in (0, 1, 5, 6):
+        if is_kafra(job, self.entity_names.get(entity_id)):
+            kind = "npc"
+        elif obj_type == 0:
+            kind = "player"
+        elif obj_type in (1, 6):
+            kind = "npc"
+        elif obj_type in (7, 8, 9, 10):
+            return
+        elif entity_id >= 100000 and obj_type != 5:
+            kind = "player"
+        elif obj_type == 5 or (entity_id < 100000 and is_valid_mob_job):
+            kind = "mob"
+        elif 0 < job < 1000 and job != 45:
+            kind = "npc"
+        elif opcode in CANONICAL_UNIT_OPCODES:
             kind = CANONICAL_UNIT_TYPES.get(obj_type)
         if kind is None:
-            if obj_type != 0 and job >= 1000:
-                kind = "mob"
-            elif opcode in CANONICAL_UNIT_OPCODES or obj_type in (7, 8, 9, 10):
+            if opcode in CANONICAL_UNIT_OPCODES:
                 return
 
         if opcode == 0x0856 and len(data) < effective_offset + 10:
@@ -3220,11 +3616,14 @@ class World:
         if kind == "mob":
             if opcode not in MOB_SPAWN_OPCODES:
                 return
-            if job <= 0 or job == 45 or obj_type in (0, 1, 6, 7, 8, 9, 10):
+            if job < 1000:
                 return
-            if obj_type not in (0x05, 0x0D, 0x0E) and job < 1000:
+            if obj_type in (0, 1, 6, 7, 8, 9, 10):
+                return
+            if obj_type != 5:
                 return
             self._unvanish_gid(entity_id, gid)
+            self._touch_entity_activity(entity_id, gid)
 
         # AID é a chave; GID só resolve referências dos outros pacotes.
         old_ent = self.entity(kind, entity_id)
@@ -3315,11 +3714,31 @@ class World:
             if name and kind in ("npc", "player"):
                 self.entity_names[entity_id] = name
             if kind == "npc":
+                self.npcs[entity_id] = self.entities[entity_id]
+                self.players.pop(entity_id, None)
+                self.mobs.pop(entity_id, None)
                 if name:
                     self._remember_npc_name(entity_id, name)
                 else:
                     self._remember_kafra(self.entities[entity_id],
                                          self.npc_name(entity_id, job, track.target, self.map))
+            elif kind == "player":
+                self.players[entity_id] = self.entities[entity_id]
+                self.npcs.pop(entity_id, None)
+                self.mobs.pop(entity_id, None)
+            elif kind == "mob":
+                self.mobs[entity_id] = self.entities[entity_id]
+                self.npcs.pop(entity_id, None)
+                self.players.pop(entity_id, None)
+            else:
+                self.npcs.pop(entity_id, None)
+                self.players.pop(entity_id, None)
+                self.mobs.pop(entity_id, None)
+                if (job == 45 or kind == "warp") and opcode in (0x09FF, 0x09FE, 0x09FD):
+                    cur_map = map_name(self.map or self.current_map or "")
+                    if cur_map:
+                        px_w, py_w = track.target
+                        self.portals.setdefault(cur_map, set()).add((int(round(px_w)), int(round(py_w))))
 
             # Log [MobDebug] dos primeiros 3 mobs para confirmar detecção e offset
             if kind == "mob" and self._mob_debug_count < 3:
@@ -3340,12 +3759,26 @@ class World:
 
 
 def scapy_capture():
+    """Importação lazy de scapy + verificação de Npcap.
+
+    Retorna (IP, IPv6, TCP, conf, sniff) quando disponível.
+    Levanta RuntimeError descritivo se scapy ou Npcap estiverem ausentes.
+    O import é feito aqui (não no topo do módulo) para que o executável possa
+    iniciar normalmente quando usar PacketRelay/WinDivert — sem exigir Npcap.
+    """
     try:
-        from scapy.all import IP, IPv6, TCP, conf, sniff
+        from scapy.all import IP, IPv6, TCP, conf, sniff  # noqa: PLC0415
     except ImportError as exc:
-        raise RuntimeError("Instale as dependências de requirements-live.txt.") from exc
+        raise RuntimeError(
+            "scapy não encontrado. Para captura passiva instale os pacotes em "
+            "requirements-live.txt (scapy, npcap)."
+        ) from exc
     if not conf.use_pcap:
-        raise RuntimeError("Instale o Npcap para captura passiva, incluindo loopback.")
+        raise RuntimeError(
+            "Npcap não está instalado ou não foi detectado pelo scapy. "
+            "Instale o Npcap (https://npcap.com) ou use --mode relay (PacketRelay/WinDivert) "
+            "que não requer Npcap."
+        )
     return IP, IPv6, TCP, conf, sniff
 
 
@@ -3641,3 +4074,31 @@ def capture(world, lengths, interface, server, port, local_port, stop, ready, ra
 
         # Ao trocar de conexão ou parar, reseta para não misturar streams TCP
         world.reset(preserve_transfer=True)
+
+
+class RelayWorldBridge:
+    """Alimenta um objeto World diretamente com o fluxo S->C e C->S capturado pelo PacketRelay."""
+
+    def __init__(self, world: World, lengths: dict[int, int] | None = None):
+        self.world = world
+        self.lengths = dict(lengths) if lengths is not None else packet_lengths(DEFAULT_LENGTHS)
+        self.sc_stream = PacketStream(self.lengths, self.world.consume, world=self.world)
+        self._lock = Lock()
+
+    def on_packet(self, direction: str, payload: bytes, _from_syn: bool = False) -> None:
+        if not payload:
+            return
+        with self._lock:
+            if direction == "S->C":
+                self.world.add_tcp_bytes(len(payload))
+                self.sc_stream.feed(payload)
+            elif direction == "C->S" and len(payload) >= 2:
+                op = u16(payload, 0)
+                if op in (0x007D, 0x0085, 0x035F, 0x0437, 0x0438, 0x0436, 0x0362):
+                    self.world.record_client_combat_packet(op, payload)
+
+    def reset(self, preserve_transfer: bool = True) -> None:
+        with self._lock:
+            self.sc_stream.buffer.clear()
+            self.world.reset(preserve_transfer=preserve_transfer)
+

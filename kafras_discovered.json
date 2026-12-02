@@ -30,10 +30,10 @@
     "job": 860
   },
   "prontera": {
-    "x": 146,
-    "y": 89,
+    "x": 151,
+    "y": 29,
     "name": "Kafra",
-    "job": 117
+    "job": 115
   },
   "moc_para01": {
     "x": 41,
@@ -94,5 +94,29 @@
     "y": 148,
     "name": "Kafra",
     "job": 117
+  },
+  "izlude_d": {
+    "x": 128,
+    "y": 148,
+    "name": "Kafra",
+    "job": 117
+  },
+  "izlude_a": {
+    "x": 128,
+    "y": 148,
+    "name": "Kafra",
+    "job": 117
+  },
+  "izlude_c": {
+    "x": 128,
+    "y": 148,
+    "name": "Kafra",
+    "job": 117
+  },
+  "prt_fild08b": {
+    "x": 151,
+    "y": 29,
+    "name": "Kafra",
+    "job": 115
   }
 }

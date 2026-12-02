@@ -15,6 +15,8 @@ import time
 import unicodedata
 import zlib
 
+from grf_reader import GrfReader as PureGrfArchive
+
 
 def _get_base_dir() -> Path:
     if getattr(sys, "frozen", False):
@@ -221,6 +223,10 @@ class Gat:
     def height_at(self, x, y):
         return self.get_elevation(float(x), float(y))
 
+    def get_height(self, gx: float, gy: float) -> float:
+        """Retorna a altura exata do terreno .gat em (gx, gy) por interpolação bilinear."""
+        return self.get_elevation(float(gx), float(gy))
+
     def cell_type_at(self, x, y):
         cx, cy = int(x), int(y)
         if not (0 <= cx < self.width and 0 <= cy < self.height):
@@ -327,7 +333,7 @@ class Gat:
     def find_path(self, start_xy, goal_xy, blocked_cells: set[tuple[int, int]] | None = None,
                   max_iterations=7000, *, penalty_cells: dict[tuple[int, int], float] | None = None,
                   cell_costs=None, goal_test=None, goal_radius=None, max_cost=None, diagonal_cost=14,
-                  prefer_clearance=True):
+                  prefer_clearance=False):
         """Busca A* em oito direções com bloqueios, penalidades por célula e sem corte de quinas."""
         start = (int(start_xy[0]), int(start_xy[1]))
         center = tuple(map(int, goal_xy)) if goal_xy is not None else None
@@ -417,8 +423,6 @@ class Gat:
                         continue
 
                 tentative_g = current_g + step_cost
-                if prefer_clearance:
-                    tentative_g += (0.0, 2.2, 0.6, 0.0)[self._wall_clearance[ny * self.width + nx]]
                 if cell_costs is not None:
                     tentative_g += cell_costs.get(neighbor, 0)
                 if penalty_cells is not None:
@@ -459,9 +463,6 @@ class Gat:
                     continue
                 if not self.is_walkable(cx, cy):
                     continue
-                min_neigh = 3 if dist <= 4 else (4 if dist <= 12 else 5)
-                if self.count_walkable_neighbors(cx, cy) < min_neigh:
-                    continue
 
                 # Calcula score de exploração (maior distância dos visitados recentes)
                 if recent_visited:
@@ -485,221 +486,17 @@ class Gat:
             candidates.sort(key=lambda item: item[0], reverse=True)
             return candidates[0][1]
 
-        # Fallback: qualquer célula caminhável no raio
+        # Fallback: qualquer célula caminhável no raio (sem restrição de parede)
         for r in range(min_dist, max_dist + 1, 2):
             for dx in (-r, 0, r):
                 for dy in (-r, 0, r):
                     if dx == 0 and dy == 0:
                         continue
                     cand = (px + dx, py + dy)
-                    if self.is_walkable(*cand) and cand not in blocked_set and self.count_walkable_neighbors(*cand) >= 6:
+                    if self.is_walkable(*cand) and cand not in blocked_set:
                         return cand
 
         return None
-
-
-# Permutations and substitution tables for the legacy GRF DES round.
-_GRF_DES_IP = (
-    58, 50, 42, 34, 26, 18, 10, 2, 60, 52, 44, 36, 28, 20, 12, 4,
-    62, 54, 46, 38, 30, 22, 14, 6, 64, 56, 48, 40, 32, 24, 16, 8,
-    57, 49, 41, 33, 25, 17, 9, 1, 59, 51, 43, 35, 27, 19, 11, 3,
-    61, 53, 45, 37, 29, 21, 13, 5, 63, 55, 47, 39, 31, 23, 15, 7,
-)
-_GRF_DES_FP = tuple(_GRF_DES_IP.index(bit) + 1 for bit in range(1, 65))
-_GRF_DES_E = (
-    32, 1, 2, 3, 4, 5, 4, 5, 6, 7, 8, 9, 8, 9, 10, 11, 12, 13,
-    12, 13, 14, 15, 16, 17, 16, 17, 18, 19, 20, 21, 20, 21, 22, 23, 24, 25,
-    24, 25, 26, 27, 28, 29, 28, 29, 30, 31, 32, 1,
-)
-_GRF_DES_P = (
-    16, 7, 20, 21, 29, 12, 28, 17, 1, 15, 23, 26, 5, 18, 31, 10,
-    2, 8, 24, 14, 32, 27, 3, 9, 19, 13, 30, 6, 22, 11, 4, 25,
-)
-_GRF_DES_SBOXES = (
-    bytes.fromhex(
-        "ef 03 41 fd d8 74 1e 47 26 ef fb 22 b3 d8 84 1e "
-        "39 ac a7 60 62 c1 cd ba 5c 96 90 59 05 3b 7a 85 "
-        "40 fd 1e c8 e7 8a 8b 21 da 43 64 9f 2d 14 b1 72 "
-        "f5 5b c8 b6 9c 37 76 ec 39 a0 a3 05 52 6e 0f d9"),
-    bytes.fromhex(
-        "a7 dd 0d 78 9e 0b e3 95 60 36 36 4f f9 60 5a a3 "
-        "11 24 d2 87 c8 52 75 ec bb c1 4c ba 24 fe 8f 19 "
-        "da 13 66 af 49 d0 90 06 8c 6a fb 91 37 8d 0d 78 "
-        "bf 49 11 f4 23 e5 ce 3b 55 bc a2 57 e8 22 74 ce"),
-    bytes.fromhex(
-        "2c ea c1 bf 4a 24 1f c2 79 47 a2 7c b6 d9 68 15 "
-        "80 56 5d 01 33 fd f4 ae de 30 07 9b e5 83 9b 68 "
-        "49 b4 2e 83 1f c2 b5 7c a2 19 d8 e5 7c 2f 83 da "
-        "f7 6b 90 fe c4 01 5a 97 61 a6 3d 40 0b 58 e6 3d"),
-    bytes.fromhex(
-        "4d d1 b2 0f 28 bd e4 78 f6 4a 0f 93 8b 17 d1 a4 "
-        "3a ec c9 35 93 56 7e cb 55 20 a0 fe 6c 89 17 62 "
-        "17 62 4b b1 b4 de d1 87 c9 14 3c 4a 7e a8 e2 7d "
-        "a0 9f f6 5c 6a 09 8d f0 0f e3 53 25 95 36 28 cb"),
-)
-_GRF_SHUFFLE_SWAP = {
-    byte: partner
-    for a, b in ((0x00, 0x2B), (0x6C, 0x80), (0x01, 0x68), (0x48, 0x77),
-                 (0x60, 0xFF), (0xB9, 0xC0), (0xFE, 0xEB))
-    for byte, partner in ((a, b), (b, a))
-}
-
-
-def _grf_permute(value, width, order):
-    result = 0
-    for bit in order:
-        result = (result << 1) | ((value >> (width - bit)) & 1)
-    return result
-
-
-def _grf_decode_block(block):
-    value = _grf_permute(int.from_bytes(block, "big"), 64, _GRF_DES_IP)
-    expanded = _grf_permute(value & 0xFFFFFFFF, 32, _GRF_DES_E)
-    substituted = 0
-    for index, table in enumerate(_GRF_DES_SBOXES):
-        pair = (expanded >> (36 - 12 * index)) & 0xFFF
-        byte = (table[pair >> 6] & 0xF0) | (table[pair & 0x3F] & 0x0F)
-        substituted = (substituted << 8) | byte
-    value ^= _grf_permute(substituted, 32, _GRF_DES_P) << 32
-    return _grf_permute(value, 64, _GRF_DES_FP).to_bytes(8, "big")
-
-
-def _grf_decode_entry(raw, compressed_size, flags):
-    if not flags & 0x06:
-        return raw[:compressed_size]
-    data = bytearray(raw)
-    mixed = bool(flags & 0x02)
-    digits = len(str(compressed_size))
-    if digits < 3:
-        cycle = 1
-    elif digits < 5:
-        cycle = digits + 1
-    elif digits < 7:
-        cycle = digits + 9
-    else:
-        cycle = digits + 15
-
-    block_count = len(data) // 8
-    for index in range(min(block_count, 20)):
-        offset = index * 8
-        data[offset:offset + 8] = _grf_decode_block(data[offset:offset + 8])
-    if mixed:
-        plaintext_index = 0
-        for index in range(20, block_count):
-            offset = index * 8
-            if index % cycle == 0:
-                data[offset:offset + 8] = _grf_decode_block(data[offset:offset + 8])
-                continue
-            if plaintext_index and plaintext_index % 7 == 0:
-                block = data[offset:offset + 8]
-                last = _GRF_SHUFFLE_SWAP.get(block[7], block[7])
-                data[offset:offset + 8] = bytes((block[3], block[4], block[6], block[0],
-                                                 block[1], block[2], block[5], last))
-            plaintext_index += 1
-    return data[:compressed_size]
-
-
-class PureGrfArchive:
-    """Leitor 100% Python puro (struct + zlib) para arquivos .grf (v0x200 e v0x300).
-    Elimina dependências de C/mmap e previne qualquer falha de access violation.
-    """
-    def __init__(self, path: str | Path):
-        self.path = Path(path)
-        self.entries: dict[str, tuple[int, int, int, int, int]] = {}
-        self._parse()
-
-    def _parse(self):
-        if not self.path.is_file():
-            return
-        try:
-            with open(self.path, "rb") as f:
-                header = f.read(46)
-                if len(header) < 46:
-                    return
-                if not (header.startswith(b"Master of Magic\0") or header.startswith(b"Event Horizon\0")):
-                    return
-                version = struct.unpack_from("<I", header, 42)[0]
-                major = (version >> 8) & 0xFF
-                is_64 = (major == 3 and header[35] == header[36] == header[37] == 0)
-                if is_64:
-                    table_offset = struct.unpack_from("<q", header, 30)[0]
-                    base = 46 + table_offset + 4
-                    f.seek(base)
-                    compressed_size, uncompressed_size = struct.unpack("<II", f.read(8))
-                    raw_table = zlib.decompress(f.read(compressed_size))
-                    unpack = struct.Struct("<IIIBq").unpack_from
-                    trailer = 21
-                elif major in (2, 3):
-                    table_offset = struct.unpack_from("<I", header, 30)[0]
-                    base = 46 + table_offset
-                    f.seek(base)
-                    compressed_size, uncompressed_size = struct.unpack("<II", f.read(8))
-                    raw_table = zlib.decompress(f.read(compressed_size))
-                    unpack = struct.Struct("<IIIBI").unpack_from
-                    trailer = 17
-                else:
-                    return
-
-                pos = 0
-                l = len(raw_table)
-                find = raw_table.find
-                while pos < l:
-                    end = find(b"\0", pos)
-                    if end < 0:
-                        break
-                    name_bytes = raw_table[pos:end]
-                    pos = end + 1
-                    c, ca, u, fl, off = unpack(raw_table, pos)
-                    pos += trailer
-                    if not (fl & 0x01):
-                        continue
-                    name_str = name_bytes.decode("cp949", errors="replace").lower().replace("/", "\\")
-                    self.entries[name_str] = (off, c, ca, u, fl)
-        except Exception as exc:
-            print(f"[PureGrfArchive] Aviso ao ler GRF ({self.path}): {exc}", flush=True)
-
-    def _lookup(self, path: str):
-        norm = path.lower().replace("/", "\\").strip("\\")
-        if norm in self.entries:
-            return self.entries[norm]
-        data_norm = f"data\\{norm}"
-        if data_norm in self.entries:
-            return self.entries[data_norm]
-        if norm.startswith("data\\"):
-            sub_norm = norm[5:]
-            if sub_norm in self.entries:
-                return self.entries[sub_norm]
-        return None
-
-    def __contains__(self, path: str) -> bool:
-        return self._lookup(path) is not None
-
-    def namelist(self) -> list[str]:
-        return list(self.entries.keys())
-
-    def read(self, path: str) -> bytes:
-        entry = self._lookup(path)
-        if entry is None:
-            raise FileNotFoundError(f"{path} não encontrado no GRF {self.path}")
-        off, c, ca, u, fl = entry
-        with open(self.path, "rb") as f:
-            f.seek(46 + off)
-            raw = f.read(ca)
-        if c > ca or len(raw) != ca:
-            raise ValueError(f"Entrada GRF truncada: {path}")
-        data = zlib.decompress(_grf_decode_entry(raw, c, fl))
-        if len(data) != u:
-            raise ValueError(f"Tamanho incorreto na entrada GRF: {path}")
-        return data
-
-    def close(self):
-        pass
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        pass
 
 
 class Terrain:
@@ -753,7 +550,12 @@ class Terrain:
 
     def _load_gat(self, norm_name):
         key = f"{norm_name}.gat"
-        candidates = tuple(dict.fromkeys((key, self.aliases.get(key, key))))
+        raw_candidates = [key, self.aliases.get(key, key)]
+        base_name = re.sub(r"(?:_[a-z]|(?<=\d)[a-z])$", "", norm_name)
+        if base_name and base_name != norm_name:
+            base_key = f"{base_name}.gat"
+            raw_candidates.extend((base_key, self.aliases.get(base_key, base_key)))
+        candidates = tuple(dict.fromkeys(raw_candidates))
         search_dirs = (
             self.cache_dir, self.local_maps_dir, Path(__file__).parent / "maps",
             self.client_data_dir, self.client_data_dir / "maps",
@@ -825,7 +627,7 @@ _INDOOR_RSW_CACHE = None
 _VIEWPOINT_TABLE_CACHE = None
 
 
-def _load_camera_tables(grf_path="D:/Jogos/Ragnarok/data.grf", data_dir="D:/Jogos/Ragnarok/data"):
+def _load_camera_tables(grf_path=None, data_dir=None):
     """Varre data/ e arquivos .grf para carregar e cachear indoorrswtable.txt e ViewpointTable.txt."""
     global _INDOOR_RSW_CACHE, _VIEWPOINT_TABLE_CACHE
     if _INDOOR_RSW_CACHE is not None and _VIEWPOINT_TABLE_CACHE is not None:
@@ -839,11 +641,11 @@ def _load_camera_tables(grf_path="D:/Jogos/Ragnarok/data.grf", data_dir="D:/Jogo
 
     # 1. Tenta carregar arquivos locais em data_dir e caminhos do projeto
     search_dirs = [
-        Path(data_dir),
-        Path("D:/Jogos/Ragnarok/data"),
+        Path(data_dir) if data_dir else None,
         Path(__file__).parent / "data",
         Path("./data"),
     ]
+    search_dirs = [d for d in search_dirs if d is not None]
     for dpath in search_dirs:
         if not dpath.is_dir():
             continue
@@ -867,10 +669,11 @@ def _load_camera_tables(grf_path="D:/Jogos/Ragnarok/data.grf", data_dir="D:/Jogo
                         pass
 
     # 2. Tenta carregar do data.grf e outros .grf
-    grf_file = Path(grf_path)
     grf_candidates = []
-    if grf_file.is_file():
-        grf_candidates.append(grf_file)
+    if grf_path:
+        grf_file = Path(grf_path)
+        if grf_file.is_file():
+            grf_candidates.append(grf_file)
     game_dir = Path("D:/Jogos/Ragnarok")
     if game_dir.is_dir():
         for extra in game_dir.glob("*.grf"):
@@ -1042,16 +845,136 @@ def get_map_camera_profile(map_name: str) -> MapCameraProfile:
     )
 
 
+def cell_to_world(
+    fx: float,
+    fy: float,
+    height_fn=None,
+    sprite_z: float = 0.0,
+    *,
+    map_size: tuple[int, int] | None = None,
+    coord_mode: str = "origin0_xy_zup",
+) -> tuple[float, float, float]:
+    """Converte coordenada de célula (fx, fy) para espaço 3D do Ragnarok (5.0 u/célula + altura .gat)."""
+    gz = float(height_fn(fx, fy)) if height_fn is not None else 0.0
+    mw, mh = map_size if map_size is not None else (0, 0)
+    fx_f, fy_f, sz = float(fx), float(fy), float(sprite_z)
+    h_up = gz + sz
+    if coord_mode == "centered_xz_yup":
+        return ((fx_f - mw * 0.5 + 0.5) * CELL_SIZE, h_up, (fy_f - mh * 0.5 + 0.5) * CELL_SIZE)
+    if coord_mode == "centered_xz_yup_0":
+        return ((fx_f - mw * 0.5) * CELL_SIZE, h_up, (fy_f - mh * 0.5) * CELL_SIZE)
+    if coord_mode == "centered_xz_ydown_0":
+        return ((fx_f - mw * 0.5) * CELL_SIZE, -h_up, (fy_f - mh * 0.5) * CELL_SIZE)
+    if coord_mode == "centered_x_negz_yup_0":
+        return ((fx_f - mw * 0.5) * CELL_SIZE, h_up, -(fy_f - mh * 0.5) * CELL_SIZE)
+    if coord_mode == "centered_x_negz_ydown_0":
+        return ((fx_f - mw * 0.5) * CELL_SIZE, -h_up, -(fy_f - mh * 0.5) * CELL_SIZE)
+    if coord_mode == "centered_xz_ydown":
+        return ((fx_f - mw * 0.5 + 0.5) * CELL_SIZE, -h_up, (fy_f - mh * 0.5 + 0.5) * CELL_SIZE)
+    if coord_mode == "centered_x_negz_yup":
+        return ((fx_f - mw * 0.5 + 0.5) * CELL_SIZE, h_up, -(fy_f - mh * 0.5 + 0.5) * CELL_SIZE)
+    if coord_mode == "origin0_xz_yup":
+        return (fx_f * CELL_SIZE, h_up, fy_f * CELL_SIZE)
+    if coord_mode == "origin0_xz_ydown":
+        return (fx_f * CELL_SIZE, -h_up, fy_f * CELL_SIZE)
+    if coord_mode == "origin0_x_negz_yup":
+        return (fx_f * CELL_SIZE, h_up, -fy_f * CELL_SIZE)
+    if coord_mode == "centered_xy_zup":
+        return ((fx_f - mw * 0.5 + 0.5) * CELL_SIZE, (fy_f - mh * 0.5 + 0.5) * CELL_SIZE, h_up)
+    if coord_mode == "centered_xy_zdown":
+        return ((fx_f - mw * 0.5 + 0.5) * CELL_SIZE, (fy_f - mh * 0.5 + 0.5) * CELL_SIZE, -h_up)
+    if coord_mode == "origin0_xy_zdown":
+        return (fx_f * CELL_SIZE, fy_f * CELL_SIZE, -h_up)
+    return (fx_f * CELL_SIZE, fy_f * CELL_SIZE, h_up)
+
+
+def world_to_cell(
+    wx: float,
+    wy: float,
+    wz: float,
+    *,
+    map_size: tuple[int, int] | None = None,
+    coord_mode: str = "origin0_xy_zup",
+) -> tuple[float, float]:
+    """Inverso de cell_to_world: converte coordenadas 3D do Ragexe.exe para célula (.gat)."""
+    mw, mh = map_size if map_size is not None else (0, 0)
+    wx_f, wy_f, wz_f = float(wx), float(wy), float(wz)
+    if coord_mode in ("centered_xz_yup", "centered_xz_ydown"):
+        return (wx_f / CELL_SIZE + mw * 0.5 - 0.5, wz_f / CELL_SIZE + mh * 0.5 - 0.5)
+    if coord_mode in ("centered_xz_yup_0", "centered_xz_ydown_0"):
+        return (wx_f / CELL_SIZE + mw * 0.5, wz_f / CELL_SIZE + mh * 0.5)
+    if coord_mode in ("centered_x_negz_yup_0", "centered_x_negz_ydown_0"):
+        return (wx_f / CELL_SIZE + mw * 0.5, -wz_f / CELL_SIZE + mh * 0.5)
+    if coord_mode == "centered_x_negz_yup":
+        return (wx_f / CELL_SIZE + mw * 0.5 - 0.5, -wz_f / CELL_SIZE + mh * 0.5 - 0.5)
+    if coord_mode in ("origin0_xz_yup", "origin0_xz_ydown"):
+        return (wx_f / CELL_SIZE, wz_f / CELL_SIZE)
+    if coord_mode == "origin0_x_negz_yup":
+        return (wx_f / CELL_SIZE, -wz_f / CELL_SIZE)
+    if coord_mode in ("centered_xy_zup", "centered_xy_zdown"):
+        return (wx_f / CELL_SIZE + mw * 0.5 - 0.5, wy_f / CELL_SIZE + mh * 0.5 - 0.5)
+    return (wx_f / CELL_SIZE, wy_f / CELL_SIZE)
+
+
+def project_ro_perspective(
+    wx: float,
+    wy: float,
+    wz: float,
+    target_wx: float,
+    target_wy: float,
+    target_wz: float,
+    yaw_deg: float,
+    pitch_deg: float,
+    distance: float,
+    fov_y_deg: float,
+    screen_w: float,
+    screen_h: float,
+) -> tuple[float, float]:
+    """Projeção perspectiva 3D exata do Ragnarok Online com divisão por profundidade (1 / cam_z).
+
+    Convenção de mundo:
+      - wx = (gx - width * 0.5) * 5.0
+      - wz = (gy - height * 0.5) * 5.0
+      - wy = elevação Y-up (terreno mais alto => wy maior => sy menor / sobe na tela)
+    """
+    dx = float(wx) - float(target_wx)
+    dy = float(wy) - float(target_wy)
+    dz = float(wz) - float(target_wz)
+
+    yaw_rad = math.radians(float(yaw_deg))
+    cos_y = math.cos(yaw_rad)
+    sin_y = math.sin(yaw_rad)
+    pitch_rad = math.radians(float(pitch_deg))
+    cos_p = math.cos(pitch_rad)
+    sin_p = math.sin(pitch_rad)
+
+    rx = dx * cos_y - dz * sin_y
+    rz = dx * sin_y + dz * cos_y
+
+    cam_x = rx
+    cam_y = dy * cos_p + rz * sin_p
+    cam_z = -dy * sin_p + rz * cos_p + float(distance)
+    if cam_z < 1.0:
+        cam_z = 1.0
+
+    half_fov = max(1e-4, math.radians(float(fov_y_deg)) * 0.5)
+    f = 1.0 / math.tan(half_fov)
+    sx = (float(screen_w) * 0.5) + (cam_x / cam_z) * (float(screen_h) * 0.5) * f
+    sy = (float(screen_h) * 0.5) - (cam_y / cam_z) * (float(screen_h) * 0.5) * f
+    return sx, sy
+
+
 @dataclass
 class RagnarokProjector3D:
     """Motor de projeção 3D perspectiva fiel ao cliente Ragnarok Online.
     Escala real: 1 célula = 5.0 unidades de mundo (CELL_SIZE = 5.0).
-    Óptica real do Ragexe.exe: FOV vertical = 15.0°, distância padrão outdoor = 399.0.
+    Óptica padrão: FOV vertical = 15.0°, pitch = 45.0°, distância padrão = 300.0.
     """
     yaw_deg: float = 0.0
-    pitch_deg: float = 50.0
-    distance: float = 399.0
+    pitch_deg: float = 45.0
+    distance: float = 300.0
     fov_deg: float = 15.0
+    lookat_y_offset: float = 9.0
 
     @property
     def rotation(self):
@@ -1077,11 +1000,21 @@ class RagnarokProjector3D:
     def zoom(self, val):
         self.distance = float(val)
 
-    def projector(self, viewport, origin, height_fn=None):
+    def pixels_per_cell(self, viewport_height: float = 1080.0) -> float:
+        """Retorna a escala horizontal aproximada em pixels por célula no centro da tela."""
+        focal = (float(viewport_height) * 0.5) / math.tan(math.radians(self.fov_deg * 0.5))
+        return CELL_SIZE * focal / max(1.0, float(self.distance))
+
+    def projector(self, viewport, origin, height_fn=None, *, view_proj=None,
+                  eye=None, right=None, up=None, forward=None,
+                  target_world=None, map_size=None, world_coord_mode="origin0_xy_zup"):
         """Retorna função de projeção 3D para um dado viewport e alvo da câmera.
         viewport: (left, top, width, height)
         origin: (cam_x, cam_y) ou (cam_x, cam_y, cam_z)
         height_fn: função (x, y) -> elevação float (ex: gat.get_elevation)
+        view_proj: matriz 4x4 opcional (16 floats) lida diretamente do Ragexe.exe
+        eye/right/up/forward: vetores opcionais de câmera do CRenderer do Ragexe.exe
+        target_world: (tx, ty, tz) opcional lido diretamente do CView::m_lookAt
         """
         vp_x, vp_y, vp_w, vp_h = viewport
         focal = (vp_h * 0.5) / math.tan(math.radians(self.fov_deg * 0.5))
@@ -1094,6 +1027,13 @@ class RagnarokProjector3D:
             cam_z = height_fn(cam_x, cam_y)
         else:
             cam_z = 0.0
+        mw, mh = map_size if map_size is not None else (0, 0)
+        if target_world is not None and len(target_world) == 3:
+            tx, ty, tz = float(target_world[0]), float(target_world[1]), float(target_world[2])
+        else:
+            tx = (cam_x - mw * 0.5) * CELL_SIZE
+            tz = (cam_y - mh * 0.5) * CELL_SIZE
+            ty = float(cam_z) + float(self.lookat_y_offset)
 
         yaw_rad = math.radians(self.yaw_deg)
         cos_yaw = math.cos(yaw_rad)
@@ -1104,47 +1044,112 @@ class RagnarokProjector3D:
         sin_pitch = math.sin(pitch_rad)
 
         dist = self.distance
-        center_x = vp_w * 0.5
-        center_y = vp_h * 0.5
+        has_vp = False
+        vp_row_major = True
+        if view_proj is not None and len(view_proj) == 16 and any(abs(v) > 1e-8 for v in view_proj):
+            m = view_proj
+            pwx, pwy, pwz = cell_to_world(
+                cam_x, cam_y, height_fn, 0.0,
+                map_size=map_size, coord_mode=world_coord_mode,
+            )
+            best_err = float("inf")
+            for row_major in (True, False):
+                if row_major:
+                    pcx = pwx * m[0] + pwy * m[4] + pwz * m[8] + m[12]
+                    pcy = pwx * m[1] + pwy * m[5] + pwz * m[9] + m[13]
+                    pcw = pwx * m[3] + pwy * m[7] + pwz * m[11] + m[15]
+                else:
+                    pcx = pwx * m[0] + pwy * m[1] + pwz * m[2] + m[3]
+                    pcy = pwx * m[4] + pwy * m[5] + pwz * m[6] + m[7]
+                    pcw = pwx * m[12] + pwy * m[13] + pwz * m[14] + m[15]
+                if pcw > 1e-4:
+                    err = abs(pcx / pcw) + abs(pcy / pcw)
+                    if err < best_err:
+                        best_err = err
+                        has_vp = True
+                        vp_row_major = row_major
+
+        has_basis = (
+            not has_vp
+            and eye is not None and len(eye) == 3
+            and right is not None and len(right) == 3
+            and up is not None and len(up) == 3
+            and forward is not None and len(forward) == 3
+        )
+        has_cview = (not has_vp and not has_basis and target_world is not None and len(target_world) == 3)
+
+        def project_world(ewx, ewy, ewz):
+            if has_vp:
+                m = view_proj
+                if vp_row_major:
+                    cx = ewx * m[0] + ewy * m[4] + ewz * m[8] + m[12]
+                    cy = ewx * m[1] + ewy * m[5] + ewz * m[9] + m[13]
+                    cw = ewx * m[3] + ewy * m[7] + ewz * m[11] + m[15]
+                else:
+                    cx = ewx * m[0] + ewy * m[1] + ewz * m[2] + m[3]
+                    cy = ewx * m[4] + ewy * m[5] + ewz * m[6] + m[7]
+                    cw = ewx * m[12] + ewy * m[13] + ewz * m[14] + m[15]
+                if cw > 1e-4:
+                    return (cx / cw) * 0.5 + 0.5, 0.5 - (cy / cw) * 0.5
+
+            if has_basis:
+                dx = ewx - eye[0]
+                dy = ewy - eye[1]
+                dz = ewz - eye[2]
+                cam_space_x = dx * right[0] + dy * right[1] + dz * right[2]
+                cam_space_y = dx * up[0] + dy * up[1] + dz * up[2]
+                depth = dx * forward[0] + dy * forward[1] + dz * forward[2]
+                if depth < 1.0:
+                    depth = 1.0
+                u = 0.5 + (cam_space_x * focal / depth) / vp_w
+                v = 0.5 - (cam_space_y * focal / depth) / vp_h
+                return u, v
+
+            sx, sy = project_ro_perspective(
+                ewx, ewy, ewz,
+                tx, ty, tz,
+                self.yaw_deg, self.pitch_deg, dist, self.fov_deg,
+                vp_w, vp_h,
+            )
+            return sx / vp_w, sy / vp_h
 
         def project(fx, fy, sprite_z=0.0):
-            wx = (fx - cam_x) * CELL_SIZE
-            wy = (fy - cam_y) * CELL_SIZE
-            gz = height_fn(fx, fy) if height_fn is not None else 0.0
-            wz = (gz + sprite_z) - cam_z
-
-            # 1. Rotação horizontal Yaw (eixo Z vertical)
-            rx = wx * cos_yaw - wy * sin_yaw
-            ry = wx * sin_yaw + wy * cos_yaw
-            rz = wz
-
-            # 2. Inclinação Pitch
-            cam_space_x = rx
-            cam_space_y = ry * sin_pitch + rz * cos_pitch
-            depth = dist + ry * cos_pitch - rz * sin_pitch
-
-            if depth < 1.0:
-                depth = 1.0
-
-            # 3. Projeção perspectiva
-            u = 0.5 + (cam_space_x * focal / depth) / vp_w
-            v = 0.5 - (cam_space_y * focal / depth) / vp_h
-            return u, v
+            if has_vp or has_basis:
+                ewx, ewy, ewz = cell_to_world(
+                    fx, fy, height_fn, sprite_z,
+                    map_size=map_size, coord_mode=world_coord_mode,
+                )
+            else:
+                ewx = (float(fx) - mw * 0.5) * CELL_SIZE
+                ewz = (float(fy) - mh * 0.5) * CELL_SIZE
+                ewy = (float(height_fn(fx, fy)) if height_fn is not None else 0.0) + float(sprite_z)
+            return project_world(ewx, ewy, ewz)
 
         def project_screen(fx, fy, sprite_z=0.0):
             u, v = project(fx, fy, sprite_z)
             return vp_x + u * vp_w, vp_y + v * vp_h
 
         def depth_at(fx, fy, sprite_z=0.0):
-            wx = (fx - cam_x) * CELL_SIZE
-            wy = (fy - cam_y) * CELL_SIZE
-            gz = height_fn(fx, fy) if height_fn is not None else 0.0
-            wz = (gz + sprite_z) - cam_z
-            ry = wx * sin_yaw + wy * cos_yaw
-            return dist + ry * cos_pitch - wz * sin_pitch
+            if has_basis:
+                ewx, ewy, ewz = cell_to_world(
+                    fx, fy, height_fn, sprite_z,
+                    map_size=map_size, coord_mode=world_coord_mode,
+                )
+                return (ewx - eye[0]) * forward[0] + (ewy - eye[1]) * forward[1] + (ewz - eye[2]) * forward[2]
+            ewx = (float(fx) - mw * 0.5) * CELL_SIZE
+            ewz = (float(fy) - mh * 0.5) * CELL_SIZE
+            ewy = (float(height_fn(fx, fy)) if height_fn is not None else 0.0) + float(sprite_z)
+            dx = ewx - tx
+            dy = ewy - ty
+            dz = ewz - tz
+            rz = dx * sin_yaw + dz * cos_yaw
+            return -dy * sin_pitch + rz * cos_pitch + dist
 
+        project.project_world = project_world
         project.project_screen = project_screen
         project.depth_at = depth_at
+        project.using_view_proj = has_vp or has_basis or has_cview
+        project.zoom_scale = 250.0 / max(80.0, dist)
         project.camera_ground = (cam_x - sin_yaw * dist * cos_pitch / CELL_SIZE,
                                  cam_y - cos_yaw * dist * cos_pitch / CELL_SIZE)
         return project
@@ -1413,6 +1418,25 @@ MAP_PORTALS = {
     # Izlude Byalan / Submarino
     ("izlude", "iz_dun00"): (198, 214),
     ("iz_dun00", "izlude"): (20, 20),
+
+    # ── Variantes LATAM prt_fild08a / b / c / d (canal dividido) ──
+    # prt_fild08a: norte -> prontera, leste -> prt_fild08b, sul -> prt_fild08c
+    ("prt_fild08a", "prontera"):    (170, 378),
+    ("prontera",    "prt_fild08a"): (155, 29),
+    ("prt_fild08a", "prt_fild08b"): (377, 240),
+    ("prt_fild08b", "prt_fild08a"): (22,  240),
+    ("prt_fild08a", "prt_fild08c"): (200, 20),
+    ("prt_fild08c", "prt_fild08a"): (169, 376),
+    # prt_fild08b: oeste -> prt_fild08a, sul -> prt_fild08d, leste -> izlude
+    ("prt_fild08b", "prt_fild08d"): (200, 20),
+    ("prt_fild08d", "prt_fild08b"): (200, 378),
+    ("prt_fild08b", "izlude"):      (378, 215),
+    ("izlude",      "prt_fild08b"): (35,  78),
+    # prt_fild08c: norte -> prt_fild08a, leste -> prt_fild08d
+    ("prt_fild08c", "prt_fild08d"): (378, 215),
+    ("prt_fild08d", "prt_fild08c"): (22,  215),
+    # prt_fild08d: norte -> prt_fild08b, leste -> izlude (alternativo)
+    ("prt_fild08d", "izlude"):      (378, 215),
 }
 
 # ── Aprendizado Automático de Portais (learned_warps.json) ──
@@ -1420,54 +1444,18 @@ LEARNED_WARPS_FILE = "learned_warps.json"
 
 
 def load_learned_warps() -> dict:
-    """Carrega portais aprendidos dinamicamente de learned_warps.json."""
-    candidates = [
-        _get_base_dir() / LEARNED_WARPS_FILE,
-        Path(LEARNED_WARPS_FILE),
-        Path(__file__).parent / LEARNED_WARPS_FILE,
-    ]
-    for p in candidates:
-        if p.is_file():
-            try:
-                data = json.loads(p.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    return data
-            except Exception:
-                pass
+    """Portal memorization disabled: rely exclusively on static MAP_PORTALS and live TCP Portal #45."""
     return {}
 
 
 def save_portal_trigger(map_name, cell, portal):
-    """Persiste gatilhos mantendo o formato das rotas aprendidas existentes."""
-    warps = load_learned_warps()
-    triggers = warps.setdefault("portal_guard", {}).setdefault(map_name, {})
-    key = f"{cell[0]},{cell[1]}"
-    if key in triggers:
-        return False
-    triggers[key] = list(portal) if portal is not None else None
-    target = _get_base_dir() / LEARNED_WARPS_FILE
-    temporary = target.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(warps, indent=2), encoding="utf-8")
-    temporary.replace(target)
-    return True
+    """Portal memorization disabled."""
+    return False
 
 
 def save_learned_warp(prev_map: str, prev_x: int, prev_y: int, new_map: str):
-    """Registra automaticamente transição de portal: (mapa_ant, x, y) -> novo_mapa."""
-    p_map = str(prev_map).lower().removesuffix(".gat").removesuffix(".rsw").strip()
-    n_map = str(new_map).lower().removesuffix(".gat").removesuffix(".rsw").strip()
-    if not p_map or not n_map or p_map == n_map:
-        return
-    warps = load_learned_warps()
-    key = f"{p_map}->{n_map}"
-    warps[key] = [int(prev_x), int(prev_y)]
-    try:
-        target_path = _get_base_dir() / LEARNED_WARPS_FILE
-        target_path.write_text(json.dumps(warps, indent=2), encoding="utf-8")
-    except Exception as exc:
-        print(f"[Terrain] Aviso ao salvar learned_warps.json: {exc}", flush=True)
-    # Atualiza em memória o dicionário MAP_PORTALS
-    MAP_PORTALS[(p_map, n_map)] = (int(prev_x), int(prev_y))
+    """Portal memorization disabled."""
+    return None
 
 
 def matches_city(text: str, target_city: str) -> bool:
@@ -1522,14 +1510,9 @@ def find_map_route(start_map: str, dest_map: str) -> list[tuple[str, str, int, i
     if s_map == d_map:
         return []
 
-    # Constrói grafo de adjacência (MAP_PORTALS + learned_warps)
+    # Constrói grafo de adjacência exclusivamente com MAP_PORTALS estático
     adj: dict[str, list[tuple[str, int, int]]] = {}
-    combined_portals = dict(MAP_PORTALS)
-    for k, v in load_learned_warps().items():
-        if "->" in k and isinstance(v, (list, tuple)) and len(v) == 2:
-            mf, mt = k.split("->", 1)
-            combined_portals[(mf, mt)] = (int(v[0]), int(v[1]))
-    for (m_from, m_to), (px, py) in combined_portals.items():
+    for (m_from, m_to), (px, py) in MAP_PORTALS.items():
         adj.setdefault(m_from, []).append((m_to, px, py))
 
     queue = [(s_map, [])]
@@ -1661,6 +1644,9 @@ def load_heatmap(map_name: str) -> dict[tuple[int, int], int]:
         return {}
     m = str(map_name).lower().removesuffix(".gat").removesuffix(".rsw").strip()
     candidates = [
+        _get_base_dir() / "data" / "heatmaps" / f"heatmap_{m}.json",
+        Path("data") / "heatmaps" / f"heatmap_{m}.json",
+        Path(__file__).parent / "data" / "heatmaps" / f"heatmap_{m}.json",
         _get_base_dir() / f"heatmap_{m}.json",
         Path(f"heatmap_{m}.json"),
         Path(__file__).parent / f"heatmap_{m}.json",
@@ -1727,7 +1713,7 @@ TRASH_IDS = {
 }
 
 
-def load_item_catalog(grf_path="D:/Jogos/Ragnarok/data.grf", lua_path="D:/Jogos/Ragnarok/System/itemInfo.lua") -> dict:
+def load_item_catalog(grf_path=None, lua_path=None) -> dict:
     """Carrega catálogo unificado de itens via itemInfo.lua / .lub com fallback nos arquivos .grf."""
     global _ITEM_CATALOG_CACHE
     if _ITEM_CATALOG_CACHE is not None:
@@ -1740,10 +1726,10 @@ def load_item_catalog(grf_path="D:/Jogos/Ragnarok/data.grf", lua_path="D:/Jogos/
     # 1. Tenta carregar do itemInfo.lua ou itemInfo.lub
     lua_candidates = [
         Path(lua_path) if lua_path else None,
-        Path("D:/Jogos/Ragnarok/System/itemInfo.lua"),
-        Path("D:/Jogos/Ragnarok/System/itemInfo.lub"),
-        Path("D:/Jogos/Ragnarok/System/iteminfo_new.lub"),
         Path("./itemInfo.lua"),
+        Path("./System/itemInfo.lua"),
+        Path("./System/itemInfo.lub"),
+        Path("./System/iteminfo_new.lub"),
     ]
     lua_candidates = [p for p in lua_candidates if p is not None]
     for lp in lua_candidates:
@@ -2065,7 +2051,7 @@ def search_mob_catalog(query: str, base_level: int = 1) -> list[dict]:
     for mob in cat["search_index"]:
         m_name_norm = normalize_text(mob["name"])
         matched_drop = None
-        if q_norm in m_name_norm or m_name_norm in q_norm:
+        if q_norm in m_name_norm or m_name_norm in q_norm or q_norm == str(mob["job_id"]):
             matched_drop = mob["drops"][0] if mob["drops"] else None
             for d in mob["drops"]:
                 if "carta" in normalize_text(d["item_name"]):
@@ -2074,7 +2060,7 @@ def search_mob_catalog(query: str, base_level: int = 1) -> list[dict]:
         else:
             for d in mob["drops"]:
                 d_norm = normalize_text(d["item_name"])
-                if q_norm in d_norm or d_norm in q_norm:
+                if q_norm in d_norm or d_norm in q_norm or q_norm == str(d.get("item_id", "")):
                     matched_drop = d
                     break
 

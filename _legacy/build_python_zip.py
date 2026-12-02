@@ -54,7 +54,6 @@ def main():
         "overlay-eventos.py",
         "rathena_feed.py",
         "rathena_terrain.py",
-        "win32_input.py",
         "rathena_mock.py",
         "rathena-lengths.txt",
         "monstros-pt-br.json",
