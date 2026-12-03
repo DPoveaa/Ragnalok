@@ -731,7 +731,9 @@ class PacketRelay:
         self._inflight_cs_seqs: set[int] = set()
         self._inflight_cs_raw: set[bytes] = set()
         self._recent_signed_by_raw: dict[bytes, tuple[float, bytes]] = {}
-        self._recent_rewritten_frames: dict[bytes, tuple[bytes, float]] = {}
+        self._recent_rewritten_frames: dict[
+            tuple[tuple[str, int, str, int] | None, bytes], tuple[bytes, float]
+        ] = {}
         # dedup WALK (0x035F): nunca re-enviar mesma célula dentro de 2 s
         self._walk_last_cell: tuple[int, int] | None = None
         self._walk_last_ts: float = 0.0
@@ -793,6 +795,7 @@ class PacketRelay:
                 0x0368: 6,
                 0x0369: 6,
                 0x0437: 7,   # CZ_REQUEST_ACT2 (<HIB, 8B no fio)
+                0x0887: 2,   # CZ_... (3B no fio com 1B checksum)
                 0x09D0: -1,  # CZ_GAMEGUARD_RES (var_len em [2:4])
                 0x0AF4: 11,  # CZ_USE_SKILL_TOGROUND2 (LATAM: <HHHHHB, 12B no fio)
                 0x0B1C: 2,
@@ -1768,13 +1771,34 @@ class PacketRelay:
                                             continue
                                         frame_key = bytes(frame)
                                         op = struct.unpack_from("<H", frame_key, 0)[0]
+                                        chk_orig = frame_key[-1]
+                                        raw_orig = frame_key.hex()
+                                        now_frame = time.monotonic()
+                                        cache_key = (conn_key, frame_key)
+                                        cached_frame: bytes | None = None
+                                        with self._lock:
+                                            stale_frames = [
+                                                k for k, (_, ts) in self._recent_rewritten_frames.items()
+                                                if (now_frame - ts) > 15.0
+                                            ]
+                                            for k in stale_frames:
+                                                del self._recent_rewritten_frames[k]
+                                            hit = self._recent_rewritten_frames.get(cache_key)
+                                            if hit is not None and (now_frame - hit[1]) <= 15.0 and len(hit[0]) == len(frame_key):
+                                                cached_frame = hit[0]
+                                        if cached_frame is not None:
+                                            out_buf[chk_idx] = cached_frame[-1]
+                                            print(
+                                                f"[PacketRelay] retransmit frame C->S op=0x{op:04X} len={len(frame_key)} "
+                                                f"raw_orig={raw_orig} raw_new={cached_frame.hex()} (cached, sem re-assinar)",
+                                                flush=True,
+                                            )
+                                            continue
                                         with self._lock:
                                             st_cur = self._streams.get(conn_key) if conn_key is not None else self._stream
                                             cnt = (st_cur.packet_counter + 1) if st_cur is not None else 0
                                             native_cnt = st_cur.native_c2s_count if st_cur is not None else 0
                                             inj_cnt = int(self.injected_packets_since_connect)
-                                        chk_orig = frame[-1]
-                                        raw_orig = frame.hex()
                                         t0_rw = time.perf_counter()
                                         new_frame: bytes | None = None
                                         max_attempts = 3
@@ -1804,10 +1828,12 @@ class PacketRelay:
                                         out_buf[chk_idx] = new_frame[-1]
                                         chk_new = new_frame[-1]
                                         raw_new_bytes = bytes(frame[:-1] + bytes((chk_new,)))
+                                        done_frame_ts = time.monotonic()
                                         with self._lock:
                                             st_cur = self._streams.get(conn_key) if conn_key is not None else self._stream
                                             if st_cur is not None:
                                                 st_cur.packet_counter += 1
+                                            self._recent_rewritten_frames[cache_key] = (raw_new_bytes, done_frame_ts)
                                         dt_ms = (time.perf_counter() - t0_rw) * 1000.0
                                         raw_new = raw_new_bytes.hex()
                                         print(
@@ -2782,15 +2808,15 @@ class PacketRelay:
         )
 
     def sit(self, player_aid: int | None = None, *, seed32: int | None = None, encode: bool = False) -> bool:
-        """Injeta acao sentar CZ_REQUEST_ACT2 (0x0437, action=0x02) no fluxo TCP C->S."""
-        target_id = int(self.player_aid if player_aid is None else player_aid) & 0xFFFFFFFF
+        """Injeta acao sentar CZ_REQUEST_ACT2 (0x0437, action=0x02, target_id=0) no fluxo TCP C->S."""
+        target_id = 0 if player_aid is None else (int(player_aid) & 0xFFFFFFFF)
         return self.send_client_packet(
             struct.pack("<HIB", 0x0437, target_id, 0x02), seed32=seed32, encode=encode
         )
 
     def stand(self, player_aid: int | None = None, *, seed32: int | None = None, encode: bool = False) -> bool:
-        """Injeta acao levantar CZ_REQUEST_ACT2 (0x0437, action=0x03) no fluxo TCP C->S."""
-        target_id = int(self.player_aid if player_aid is None else player_aid) & 0xFFFFFFFF
+        """Injeta acao levantar CZ_REQUEST_ACT2 (0x0437, action=0x03, target_id=0) no fluxo TCP C->S."""
+        target_id = 0 if player_aid is None else (int(player_aid) & 0xFFFFFFFF)
         return self.send_client_packet(
             struct.pack("<HIB", 0x0437, target_id, 0x03), seed32=seed32, encode=encode
         )
@@ -3006,7 +3032,7 @@ def _lookup_cached_rewrite(
     if exact is not None and len(exact) == length:
         return exact
     out = bytearray(length)
-    filled = 0
+    covered = bytearray(length)
     for c_seq, c_bytes in rewritten_by_seq.items():
         c_len = len(c_bytes)
         if c_len == 0:
@@ -3016,16 +3042,15 @@ def _lookup_cached_rewrite(
         if rel < c_len:
             take = min(length, c_len - rel)
             out[0:take] = c_bytes[rel : rel + take]
-            filled = max(filled, take)
+            covered[0:take] = b"\x01" * take
         else:
             # c_seq começa dentro de [seq, seq + length)
             off = (c_seq - seq) & 0xFFFFFFFF
             if off < length:
                 take = min(length - off, c_len)
                 out[off : off + take] = c_bytes[:take]
-                if off <= filled:
-                    filled = max(filled, off + take)
-    return bytes(out) if filled == length else None
+                covered[off : off + take] = b"\x01" * take
+    return bytes(out) if all(covered) else None
 
 
 def _tcp_window(tcp) -> int:

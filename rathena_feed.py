@@ -14,6 +14,7 @@ import struct
 import sys
 from threading import Event, Lock, Thread
 import time
+import unicodedata
 
 
 def _resolve_feed_resource(filename: str | Path) -> Path:
@@ -65,6 +66,20 @@ def is_kafra(job, name):
     return job in KAFRA_JOBS or any(term in name for term in KAFRA_TARGET_TERMS)
 
 
+_SPECIAL_MOB_NAME_RE = re.compile(r"\b(?:pe[\s-]+grande\s+alfa|alpha\s+bigfoot|crias?)\b")
+
+
+def is_named_event_mob(name):
+    """Identifica monstros nomeados de evento/chefe (ex.: Pé Grande Alfa e suas Crias)."""
+    if not name:
+        return False
+    norm = unicodedata.normalize("NFKD", str(name))
+    norm = "".join(ch for ch in norm if not unicodedata.combining(ch)).casefold().strip()
+    if not norm or is_kafra(0, norm):
+        return False
+    return bool(_SPECIAL_MOB_NAME_RE.search(norm))
+
+
 EDEN_JOBS = {951: "Mestre do Éden", 952: "Oficial do Éden", 953: "Guarda do Éden"}
 NPC_JOB_NAMES = {**dict.fromkeys(KAFRA_JOBS, "Kafra"), **EDEN_JOBS}
 EDEN_NPC_NAMES = {("moc_para01", 25, 35, 469): "Instrutora Boya",
@@ -111,11 +126,12 @@ UNIT = {
 }
 MOB_SPAWN_OPCODES = {
     0x09FF, 0x09FE, 0x09FD,
+    0x0AFD, 0x0AFE, 0x0AFF,
     0x0078, 0x0079, 0x007B, 0x007C,
     0x022A, 0x022B, 0x022C,
     0x0856, 0x0857, 0x0858,
-    0x0914, 0x0915,
-    0x09DC, 0x09DD,
+    0x090F, 0x0914, 0x0915,
+    0x09DB, 0x09DC, 0x09DD,
 }
 CANONICAL_UNIT_TYPES = {
     0: "player", 1: "npc", 5: "mob", 6: "npc",
@@ -3094,7 +3110,16 @@ class World:
                     self.entity_names[aid_name] = name_str
                     npc_id = self.aid_to_gid.get(aid_name, aid_name)
                     self.entity_names[npc_id] = name_str
-                    self._remember_npc_name(npc_id, name_str)
+                    if is_named_event_mob(name_str):
+                        for cand_id in (npc_id, aid_name):
+                            ent_m = self.entities.get(cand_id)
+                            if ent_m is not None and ent_m.kind != "mob" and ent_m.kind != "warp" and ent_m.objecttype not in (0, 7, 8, 9, 10):
+                                ent_m.kind = "mob"
+                                self.npcs.pop(cand_id, None)
+                                self.players.pop(cand_id, None)
+                                self.mobs[cand_id] = ent_m
+                    else:
+                        self._remember_npc_name(npc_id, name_str)
         elif opcode in ITEM_LISTS:
             self._read_item_list(opcode, data)
         elif opcode == 0x0B08 and len(data) >= 5:
@@ -3816,21 +3841,30 @@ class World:
             self._remove_entity(entity_id)
             return
 
-        is_valid_mob_job = (1001 <= job <= 3999) or (job >= 20000)
+        name = self.entity_names.get(entity_id) or self.entity_names.get(gid)
+        if not name and opcode in (0x09FD, 0x09FE, 0x09FF, 0x0AFD, 0x0AFE, 0x0AFF) and len(data) >= effective_offset + 32:
+            inline_name = data[-24:].split(b"\x00", 1)[0].decode("cp1252", errors="replace").strip()
+            if inline_name.isprintable():
+                name = inline_name
+        named_event_mob = is_named_event_mob(name)
+        is_mob_obj_type = obj_type in (0x05, 0x0D, 0x0E)
+        is_valid_mob_job = (1000 <= job <= 3999) or (job >= 10000) or (is_mob_obj_type and job >= 1000)
         kind = None
-        if is_kafra(job, self.entity_names.get(entity_id)):
+        if is_kafra(job, name):
             kind = "npc"
         elif job == 45:
             kind = "warp"
         elif obj_type == 0:
             kind = "player"
-        elif obj_type in (1, 6):
-            kind = "npc"
         elif obj_type in (7, 8, 9, 10):
             return
-        elif entity_id >= 100000 and obj_type != 5:
+        elif named_event_mob:
+            kind = "mob"
+        elif obj_type in (1, 6):
+            kind = "npc"
+        elif entity_id >= 100000 and not is_mob_obj_type:
             kind = "player"
-        elif obj_type == 5 or (entity_id < 100000 and is_valid_mob_job):
+        elif is_mob_obj_type or (entity_id < 100000 and is_valid_mob_job):
             kind = "mob"
         elif 0 < job < 1000 and job != 45:
             kind = "npc"
@@ -3856,24 +3890,21 @@ class World:
                 return
             cell = position(data, effective_offset)
 
-        name = self.entity_names.get(entity_id) or self.entity_names.get(gid)
-        if not name and opcode in (0x09FD, 0x09FE, 0x09FF, 0x0AFD, 0x0AFE, 0x0AFF) and len(data) >= effective_offset + 32:
-            inline_name = data[-24:].split(b"\x00", 1)[0].decode("cp1252", errors="replace").strip()
-            if inline_name.isprintable():
-                name = inline_name
         if job == 45 and kind in (None, "npc"):
             kind = "warp"
         elif kind is None:
-            kind = "mob" if obj_type in (0x05, 0x0D, 0x0E) and not is_kafra(job, name) else "npc"
+            kind = "mob" if is_mob_obj_type and not is_kafra(job, name) else "npc"
 
         if kind == "mob":
             if opcode not in MOB_SPAWN_OPCODES:
                 return
-            if job < 1000:
+            if job < 1000 and not named_event_mob:
                 return
-            if obj_type in (0, 1, 6, 7, 8, 9, 10):
+            if obj_type in (0, 7, 8, 9, 10):
                 return
-            if obj_type != 5:
+            if obj_type in (1, 6) and not named_event_mob:
+                return
+            if not is_mob_obj_type and not named_event_mob and not (entity_id < 100000 and is_valid_mob_job):
                 return
             self._unvanish_gid(entity_id, gid)
             self._touch_entity_activity(entity_id, gid)
@@ -3964,7 +3995,7 @@ class World:
                 unreachable_until=old_ent.unreachable_until if old_ent else 0.0,
                 avoid_until=old_ent.avoid_until if old_ent else 0.0,
             )
-            if name and kind in ("npc", "player"):
+            if name and kind in ("npc", "player", "mob"):
                 self.entity_names[entity_id] = name
             if kind == "npc":
                 self.npcs[entity_id] = self.entities[entity_id]

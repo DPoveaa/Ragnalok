@@ -17,7 +17,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from rathena_feed import World
+from rathena_feed import World, is_named_event_mob
 from rathena_terrain import (
     CITY_KAFRA,
     EDEN_EXIT_MAP,
@@ -377,6 +377,8 @@ class BotFarmController:
         self._disconnect_logged: bool = False
         self._is_resting: bool = False
         self._last_sit_ts: float = 0.0
+        self._sit_pending_until: float = 0.0
+        self._last_move_seen_ts: float = 0.0
         self._standing_wait_until: float = 0.0
         self._skill_last_cast_ts: dict[int, float] = {}
         self._travel_goal: tuple[str, str] | None = None
@@ -441,6 +443,8 @@ class BotFarmController:
         self._target_drop_id: int | None = None
         self._last_pickup_id: int | None = None
         self._last_pickup_ts: float = 0.0
+        self._pending_loot_pickup: tuple[int, float, tuple[int, int], tuple[int, int]] | None = None
+        self._loot_approach_retries: dict[int, int] = {}
         self._last_walk_step: tuple[int, int] | None = None
         self._last_walk_ts: float = 0.0
         self._last_sent_walk_cell: tuple[int, int] | None = None
@@ -997,8 +1001,12 @@ class BotFarmController:
         self._last_attack_mob_id = None
         self._last_pickup_id = None
         self._last_pickup_ts = 0.0
+        self._pending_loot_pickup = None
+        self._loot_approach_retries.clear()
         self._is_resting = False
         self._last_sit_ts = 0.0
+        self._sit_pending_until = 0.0
+        self._last_move_seen_ts = 0.0
         self._flee_goal = None
         self._flee_until = 0.0
         self._last_walk_step = None
@@ -1669,7 +1677,41 @@ class BotFarmController:
             self._action_watchdog.register("ATTACK", int(mob_id), send_start_ts, p_cell)
         return ok
 
-    def _send_pickup(self, item_id: int, now: float) -> bool:
+    def _pick_loot_approach_cell(
+        self,
+        gat: Gat | None,
+        player_cell: tuple[int, int],
+        drop_cell: tuple[int, int],
+        portal_blocked: set[tuple[int, int]],
+    ) -> tuple[int, int] | None:
+        """Escolhe a célula caminhável (.gat) mais próxima do item (ou adjacente <= 1 célula)."""
+        if gat is None:
+            return drop_cell if drop_cell != player_cell else None
+        candidates: list[tuple[int, int]] = [drop_cell]
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                if dx == 0 and dy == 0:
+                    continue
+                candidates.append((drop_cell[0] + dx, drop_cell[1] + dy))
+        valid: list[tuple[int, int, float, tuple[int, int]]] = []
+        for cx, cy in candidates:
+            cell = (int(cx), int(cy))
+            if cell == player_cell or cell in portal_blocked:
+                continue
+            if not gat.is_walkable(cell[0], cell[1]):
+                continue
+            valid.append((
+                0 if cell == drop_cell else 1,
+                self._cheb_dist(player_cell, cell),
+                math.hypot(cell[0] - player_cell[0], cell[1] - player_cell[1]),
+                cell,
+            ))
+        if not valid:
+            return None
+        valid.sort(key=lambda item: (item[0], item[1], item[2]))
+        return valid[0][3]
+
+    def _send_pickup(self, item_id: int, now: float, loot_cell: tuple[int, int] | None = None) -> bool:
         if self.is_dead or self._is_map_loading() or self._in_post_teleport_grace(now) or self._is_client_input_active():
             return False
         cur_now = max(float(now), time.monotonic())
@@ -1691,8 +1733,38 @@ class BotFarmController:
                 pass
             player = getattr(self.world, "player", None)
             p_cell = tuple(map(round, player.cell())) if player is not None else (0, 0)
+            if loot_cell is None:
+                ent_drop = self.world.entity("drop", int(item_id))
+                if ent_drop is not None:
+                    dx, dy = ent_drop.track.cell()
+                    loot_cell = (int(round(dx)), int(round(dy)))
+            if loot_cell is not None:
+                self._pending_loot_pickup = (
+                    int(item_id),
+                    done_ts,
+                    (int(p_cell[0]), int(p_cell[1])),
+                    (int(loot_cell[0]), int(loot_cell[1])),
+                )
             self._action_watchdog.register("LOOT", int(item_id), now, p_cell)
         return ok
+
+    def _is_player_sitting(self) -> bool:
+        return bool(
+            getattr(getattr(self.world, "player", None), "is_sitting", False)
+            or getattr(self.world, "player_is_sitting", False)
+        )
+
+    def _is_stationary_for_sit(self, now: float) -> bool:
+        player = getattr(self.world, "player", None)
+        if bool(getattr(player, "is_moving", False)):
+            self._last_move_seen_ts = now
+            return False
+        if self._last_walk_ts > 0.0 and (now - self._last_walk_ts) < 0.40:
+            return False
+        if self._last_move_seen_ts <= 0.0:
+            self._last_move_seen_ts = now
+            return False
+        return (now - self._last_move_seen_ts) >= 0.40
 
     def _send_sit(self, now: float) -> bool:
         hp_val = int(getattr(self.world, "player_hp", 0) or 0)
@@ -1705,7 +1777,12 @@ class BotFarmController:
             or self._in_post_teleport_grace(now)
         ):
             return False
-        if getattr(getattr(self.world, "player", None), "is_sitting", False) or getattr(self.world, "player_is_sitting", False):
+        if self._is_player_sitting():
+            self._sit_pending_until = 0.0
+            return False
+        if not self._is_stationary_for_sit(now):
+            return False
+        if now < self._sit_pending_until:
             return False
         if (now - self._last_sit_ts) < 1.5:
             return False
@@ -1716,12 +1793,17 @@ class BotFarmController:
         ok = bool(sit_fn(seed32=self.seed32, encode=self.encode_xor))
         print(f"[BotFarm] SIT -> 0x0437(0x02) ok={ok}", flush=True)
         if ok:
+            self._sit_pending_until = now + 3.0
             self._last_cmd_ts = now
             self._commands_sent += 1
         return ok
 
     def _send_stand(self, now: float, force: bool = False) -> bool:
         if self.is_dead or self._is_map_loading():
+            return False
+        is_sitting = self._is_player_sitting()
+        sit_pending = now < self._sit_pending_until
+        if not is_sitting and not sit_pending:
             return False
         if not force and (now - self._last_sit_ts) < 1.0:
             return False
@@ -1731,6 +1813,7 @@ class BotFarmController:
         ok = bool(stand_fn(seed32=self.seed32, encode=self.encode_xor))
         print(f"[BotFarm] STAND -> 0x0437(0x03) ok={ok}", flush=True)
         if ok:
+            self._sit_pending_until = 0.0
             self._last_cmd_ts = now
             self._last_sit_ts = now
             self._commands_sent += 1
@@ -3671,6 +3754,16 @@ class BotFarmController:
         player_cell = (int(round(px)), int(round(py)))
         prev_tick_cell = self._last_tick_player_cell
         self._last_tick_player_cell = player_cell
+        if (
+            bool(getattr(player, "is_moving", False))
+            or (prev_tick_cell is not None and prev_tick_cell != player_cell)
+            or (self._last_walk_ts > 0.0 and (now - self._last_walk_ts) < 0.40)
+        ):
+            self._last_move_seen_ts = now
+        elif self._last_move_seen_ts <= 0.0:
+            self._last_move_seen_ts = now
+        if self._is_player_sitting():
+            self._sit_pending_until = 0.0
         if prev_tick_cell is not None and self._cheb_dist(prev_tick_cell, player_cell) > 12:
             self._teleport_grace_until = max(self._teleport_grace_until, now + 0.85)
             self._post_teleport_grace_until = max(self._post_teleport_grace_until, self._teleport_grace_until)
@@ -3805,14 +3898,29 @@ class BotFarmController:
                 drops.append((0 if tier == 1 else 1, dist, eid, ecell))
             elif (
                 ent.kind == "mob"
-                and ent.objecttype != 0
-                and int(getattr(ent, "catalog_id", 0) or 0) >= 1001
-                and not (45 <= int(getattr(ent, "catalog_id", 0) or 0) <= 999)
+                and ent.objecttype not in (0, 7, 8, 9, 10)
                 and (
-                    ent.objecttype == 5
+                    (
+                        int(getattr(ent, "catalog_id", 0) or 0) >= 1000
+                        and not (45 <= int(getattr(ent, "catalog_id", 0) or 0) <= 999)
+                    )
+                    or is_named_event_mob(
+                        getattr(self.world, "entity_names", {}).get(eid)
+                        or getattr(ent, "name", "")
+                    )
+                )
+                and (
+                    ent.objecttype in (5, 0x0D, 0x0E)
+                    or is_named_event_mob(
+                        getattr(self.world, "entity_names", {}).get(eid)
+                        or getattr(ent, "name", "")
+                    )
                     or (
                         eid < 100000
-                        and (1001 <= getattr(ent, "catalog_id", 0) <= 3999 or getattr(ent, "catalog_id", 0) >= 20000)
+                        and (
+                            1000 <= int(getattr(ent, "catalog_id", 0) or 0) <= 3999
+                            or int(getattr(ent, "catalog_id", 0) or 0) >= 10000
+                        )
                     )
                 )
                 and (dist <= self.vision_radius or self._cheb_dist(player_cell, ecell) <= 14)
@@ -4409,7 +4517,44 @@ class BotFarmController:
         low_hp_threat = bool(mobs) and hp_max > 0 and hp_pct <= max(self.hp_flee_pct, self.hp_sit_pct)
         if effective_loot and drops and not (effective_combat and (under_direct_attack or low_hp_threat)):
             self._target_mob_id = None
+            active_drop_ids = {d_id for _, d_id, _ in drops}
+            if self._pending_loot_pickup is not None and self._pending_loot_pickup[0] not in active_drop_ids:
+                self._loot_approach_retries.pop(self._pending_loot_pickup[0], None)
+                self._pending_loot_pickup = None
             for _dist, drop_id, drop_cell in drops:
+                if self._pending_loot_pickup is not None and self._pending_loot_pickup[0] == drop_id:
+                    _p_id, sent_ts, pos_at_send, loot_pos = self._pending_loot_pickup
+                    moved_closer = (
+                        self._cheb_dist(player_cell, loot_pos) < self._cheb_dist(pos_at_send, loot_pos)
+                        or (
+                            player_cell != pos_at_send
+                            and math.hypot(player_cell[0] - loot_pos[0], player_cell[1] - loot_pos[1])
+                            < math.hypot(pos_at_send[0] - loot_pos[0], pos_at_send[1] - loot_pos[1]) - 0.1
+                        )
+                    )
+                    if moved_closer:
+                        self._pending_loot_pickup = None
+                    elif (now - sent_ts) >= 0.55:
+                        retries = self._loot_approach_retries.get(drop_id, 0) + 1
+                        self._pending_loot_pickup = None
+                        self._action_watchdog.clear_target(drop_id)
+                        if retries > 3:
+                            self._loot_approach_retries.pop(drop_id, None)
+                            self._ignored_until[drop_id] = now + 20.0
+                            with self._lock:
+                                if self._target_drop_id == drop_id:
+                                    self._target_drop_id = None
+                            continue
+                        self._loot_approach_retries[drop_id] = retries
+                        approach_cell = self._pick_loot_approach_cell(gat, player_cell, drop_cell, portal_blocked)
+                        if approach_cell is not None:
+                            with self._lock:
+                                self._target_drop_id = drop_id
+                                self._current_path = [player_cell, approach_cell]
+                            self._set_state("LOOT", drop_id, approach_cell)
+                            if self._send_walk(approach_cell[0], approach_cell[1], now):
+                                self._last_pickup_ts = now
+                                return
                 walk_drop = self._snap_walkable(gat, drop_cell, portal_blocked, max_radius=5) or drop_cell
                 path = (
                     gat.find_path(
@@ -4419,18 +4564,20 @@ class BotFarmController:
                     if gat is not None
                     else [player_cell, walk_drop]
                 )
-                if not path and self._cheb_dist(player_cell, drop_cell) > 1:
+                if not path and self._cheb_dist(player_cell, drop_cell) > 2:
                     self._ignored_until[drop_id] = now + 5.0
                     continue
                 with self._lock:
                     self._target_drop_id = drop_id
                     self._current_path = path or [player_cell, walk_drop]
                 self._set_state("LOOT", drop_id, drop_cell)
-                if self._cheb_dist(player_cell, drop_cell) <= 1:
-                    if not self._action_watchdog.is_pending_or_holding(drop_id, now) and (
-                        drop_id != self._last_pickup_id or (now - self._last_pickup_ts) >= 0.35
+                if self._cheb_dist(player_cell, drop_cell) <= 2:
+                    if (
+                        (self._pending_loot_pickup is None or self._pending_loot_pickup[0] != drop_id)
+                        and not self._action_watchdog.is_pending_or_holding(drop_id, now)
+                        and (drop_id != self._last_pickup_id or (now - self._last_pickup_ts) >= 0.35)
                     ):
-                        self._send_pickup(drop_id, now)
+                        self._send_pickup(drop_id, now, loot_cell=drop_cell)
                 else:
                     if not self._can_send_cmd(now):
                         return
@@ -4440,6 +4587,7 @@ class BotFarmController:
                 return
 
         self._target_drop_id = None
+        self._pending_loot_pickup = None
 
         # 1.5) BUFF SKILLS (auto-buff via 0x0438 antes de combate/patrulha)
         if effective_combat and self.auto_skills_enabled:
@@ -4533,10 +4681,10 @@ class BotFarmController:
                                 self._action_watchdog.first_attack_send_ts[mob_id] = now
                     return
                 has_los = self._has_walkable_los(gat, player_cell, mob_cell, portal_blocked)
-                can_direct_engage = (mob_cheb <= 14) and has_los and not recent_dist_fail
+                can_direct_engage = (mob_cheb <= 11) and has_los and not recent_dist_fail
                 needs_initial_engage = mob_id != self._last_attack_mob_id or self._last_attack_ts <= 0.0
                 if (in_attack_range or can_direct_engage) and needs_initial_engage:
-                    # Zero-delay mob engagement: 0x0437 (action=7) até 14 células com LOS faz o servidor caminhar e atacar
+                    # Zero-delay mob engagement: 0x0437 (action=7) até 11 células com LOS faz o servidor caminhar e atacar
                     if self.auto_skills_enabled and self._try_cast_offensive_skill(mob_id, mob_cell, player_cell, sp_val, now):
                         return
                     if self._send_attack(mob_id, now) and isinstance(dist_fail_map, dict):
@@ -4554,7 +4702,7 @@ class BotFarmController:
                     if since_fb > 2.5 and since_send >= 2.5:
                         self._send_attack(mob_id, now)
                 else:
-                    # Somente usa 0x035F em COMBAT se alvo > 14 células ou obstruído por parede .gat,
+                    # Somente usa 0x035F em COMBAT se alvo > 11 células ou obstruído por parede .gat,
                     # com cooldown mínimo de 1.0s e delta >= 4 células.
                     if (now - self._last_combat_walk_ts) >= 1.0:
                         nxt = self._next_step_from_path(path, player_cell, gat)
