@@ -41,6 +41,19 @@ def pack_ro_coords(x: int, y: int, direction: int = 0) -> bytes:
     return bytes((b0, b1, b2))
 
 
+def unpack_ro_coords(raw: bytes) -> tuple[int, int, int]:
+    """Desempacota coordenadas (x, y, dir) do formato padrão de 3 bytes do Ragnarok."""
+    b0, b1, b2 = raw[0], raw[1], raw[2]
+    x = (b0 << 2) | (b1 >> 6)
+    y = ((b1 & 0x3F) << 4) | (b2 >> 4)
+    d = b2 & 0x0F
+    return (x, y, d)
+
+
+assert unpack_ro_coords(pack_ro_coords(87, 130, 0)) == (87, 130, 0)
+assert unpack_ro_coords(pack_ro_coords(276, 371, 0)) == (276, 371, 0)
+
+
 class ChecksumEngine:
     """Interface plugável para cálculo do byte final de verificação C->S em pacotes injetados."""
 
@@ -63,7 +76,29 @@ class ChecksumEngine:
         return payload_without_trailer + bytes((trailer,))
 
     def rewrite_client_packet(self, payload: bytes, context: dict | None = None) -> bytes:
-        if not self.is_calibrated() or len(payload) < 3:
+        injected_cnt = int((context or {}).get("injected_packets_since_connect", 0))
+        if len(payload) < 3:
+            if injected_cnt > 0:
+                print(
+                    f"[PacketRelay] AVISO rewrite_client_packet: frame curto len={len(payload)} "
+                    f"(injected={injected_cnt}).",
+                    flush=True,
+                )
+            return payload
+        if not self.is_calibrated():
+            if injected_cnt > 0:
+                native_cnt = int((context or {}).get("native_c2s_count", 0))
+                stepped_idx = native_cnt + injected_cnt
+                body = payload[:-1]
+                chk_orig = payload[-1] & 0xFF
+                stepped_chk = (sum(body) + stepped_idx) & 0xFF
+                print(
+                    f"[PacketRelay] AVISO rewrite_client_packet: engine não calibrado com "
+                    f"injected={injected_cnt}; aplicando fallback rolling stepped_idx={stepped_idx} "
+                    f"(chk=0x{chk_orig:02X}->0x{stepped_chk:02X}).",
+                    flush=True,
+                )
+                return body + bytes((stepped_chk,))
             return payload
         body = payload[:-1]
         return self.append_checksum(body, context)
@@ -175,6 +210,35 @@ class JsonParamsChecksumEngine(ChecksumEngine):
             "add_acc",
             "xor_acc",
         )
+
+    def sync_passive(self) -> None:
+        self._idx += 1
+
+    @classmethod
+    def calibrate_from_frame(
+        cls,
+        frame_with_trailer: bytes,
+        native_idx: int = 0,
+        *,
+        agg: str = "sum",
+        op: str = "add",
+    ) -> "JsonParamsChecksumEngine":
+        """Calibra um engine payload_dir_comb a partir de um frame real (ex.: 0x0360) no índice native_idx."""
+        if len(frame_with_trailer) < 3:
+            raise ValueError("frame_with_trailer deve ter ao menos 3 bytes")
+        body = frame_with_trailer[:-1]
+        chk = frame_with_trailer[-1] & 0xFF
+        av = _agg_bytes(body, agg)
+        i8 = int(native_idx) & 0xFF
+        if op == "add":
+            k = (chk - av - i8) & 0xFF
+        elif op == "xor":
+            k = (chk ^ av ^ i8) & 0xFF
+        else:
+            k = (chk - av - i8) & 0xFF
+        eng = cls({"type": "payload_dir_comb", "agg": agg, "op": op, "k": k})
+        eng._idx = int(native_idx) + 1
+        return eng
 
     def reset(self) -> None:
         self._idx = 0
@@ -333,6 +397,7 @@ class UnicornChecksumEngine(ChecksumEngine):
         self._lock = threading.Lock()
         self._emu = None
         self._warming_up: bool = False
+        self._send_counter: int = 0
 
     def is_calibrated(self) -> bool:
         try:
@@ -355,7 +420,11 @@ class UnicornChecksumEngine(ChecksumEngine):
                 self._get_emu()
             return True
         except Exception as exc:
-            print(f"[Unicorn] Falha no pre-aquecimento em background: {exc}", flush=True)
+            now = time.monotonic()
+            last_log = getattr(self, "_last_warmup_err_log", 0.0)
+            if (now - last_log) >= 15.0:
+                self._last_warmup_err_log = now
+                print(f"[Unicorn] Falha no pre-aquecimento em background: {exc}", flush=True)
             return False
         finally:
             self._warming_up = False
@@ -382,6 +451,7 @@ class UnicornChecksumEngine(ChecksumEngine):
 
     def reset(self) -> None:
         with self._lock:
+            self._send_counter = 0
             if self._emu is not None:
                 reset_fn = getattr(self._emu, "reset", None)
                 if callable(reset_fn):
@@ -390,12 +460,14 @@ class UnicornChecksumEngine(ChecksumEngine):
                     self._emu.clear_advanced_state()
 
     def sync_passive(self) -> None:
+        self._send_counter = 0
         emu = self._emu
         if emu is not None:
             emu.mark_dirty()
 
     def close(self) -> None:
         with self._lock:
+            self._send_counter = 0
             if self._emu is not None:
                 self._emu.close()
                 self._emu = None
@@ -405,25 +477,69 @@ class UnicornChecksumEngine(ChecksumEngine):
         commit_state = True if not context else bool(context.get("commit_state", True))
         force_refresh = False if not context else bool(context.get("force_refresh", False))
         with self._lock:
-            return self._get_emu().build_packet(
+            if force_refresh:
+                self._send_counter = 0
+            out = self._get_emu().build_packet(
                 bytes(payload_without_trailer),
                 skip_xor=skip_xor,
                 commit_state=commit_state,
                 force_refresh=force_refresh,
             )
+            if commit_state:
+                self._send_counter += 1
+            return out
 
     def sign_packet(self, payload_without_trailer: bytes, *, skip_xor: bool = False, commit_state: bool = True) -> bytes:
         with self._lock:
-            return self._get_emu().sign_packet(
+            out = self._get_emu().sign_packet(
                 bytes(payload_without_trailer), skip_xor=skip_xor, commit_state=commit_state
             )
+            if commit_state:
+                self._send_counter += 1
+            return out
 
     def rewrite_client_packet(self, frame_with_trailer: bytes, context: dict | None = None) -> bytes:
+        injected_cnt = int((context or {}).get("injected_packets_since_connect", 0))
+        native_cnt = int((context or {}).get("native_c2s_count", 0))
         if len(frame_with_trailer) < 3:
+            if injected_cnt > 0:
+                print(
+                    f"[PacketRelay] AVISO Unicorn.rewrite_client_packet: frame curto len={len(frame_with_trailer)} "
+                    f"(injected={injected_cnt}).",
+                    flush=True,
+                )
             return frame_with_trailer
         body = frame_with_trailer[:-1]
-        signed = self.append_checksum(body, context)
-        return body + bytes((signed[-1],))
+        chk_orig = frame_with_trailer[-1] & 0xFF
+        rw_ctx = dict(context) if context else {}
+        rw_ctx["commit_state"] = True
+        rw_ctx["force_refresh"] = False
+        try:
+            signed = self.append_checksum(body, rw_ctx)
+        except Exception as exc:
+            if injected_cnt > 0:
+                stepped_idx = native_cnt + injected_cnt
+                stepped_chk = (sum(body) + stepped_idx) & 0xFF
+                print(
+                    f"[PacketRelay] ERRO Unicorn.rewrite_client_packet ({exc}) com injected={injected_cnt}; "
+                    f"fallback rolling stepped_idx={stepped_idx} chk=0x{chk_orig:02X}->0x{stepped_chk:02X}.",
+                    flush=True,
+                )
+                return body + bytes((stepped_chk,))
+            raise
+        chk_new = signed[-1] & 0xFF
+        if injected_cnt > 0 and chk_new == chk_orig:
+            emu = self._emu
+            stale_flag = getattr(emu, "_s_instance_stale", None) if emu is not None else None
+            dirty_flag = getattr(emu, "_dirty", None) if emu is not None else None
+            emu_cnt = getattr(emu, "_send_counter", None) if emu is not None else None
+            print(
+                f"[PacketRelay] AVISO Unicorn.rewrite_client_packet: chk_new==chk_orig=0x{chk_orig:02X} "
+                f"com injected={injected_cnt}, native={native_cnt}, send_counter={self._send_counter}, "
+                f"emu_cnt={emu_cnt}, stale={stale_flag}, dirty={dirty_flag}.",
+                flush=True,
+            )
+        return body + bytes((chk_new,))
 
     def compute_trailer(self, payload_without_trailer: bytes, context: dict | None = None) -> int:
         return self.append_checksum(payload_without_trailer, context)[-1]
@@ -506,6 +622,10 @@ class TcpStreamState:
     from_syn: bool = False
     updated_at: float = 0.0
     rewritten_by_seq: dict[int, bytes] = field(default_factory=dict)
+    signed_cache: dict[tuple[int, bytes], bytes] = field(default_factory=dict)
+    sent_seq_by_orig: dict[int, int] = field(default_factory=dict)
+    c2s_partial_buf: bytearray = field(default_factory=bytearray)
+    c2s_expected_rem: int = 0
 
 
 def read_obf_seed_from_process(
@@ -539,6 +659,7 @@ class PacketRelay:
         device_path: str | None = None,
         dtb: str | int | None = None,
         server_ip: str | None = None,
+        target_pid: int | None = None,
     ):
         self._port: int = int(port)
         self._server_ip: str | None = str(server_ip).strip() if server_ip else None
@@ -558,15 +679,21 @@ class PacketRelay:
         self._autocalib_attempted: bool = False
         self._injected_seq_offset: int = 0
         self._injected_offset: int = 0
+        self.injected_packets_since_connect: int = 0
+        self._last_09cf_at: float = 0.0
+        self._awaiting_09d0: bool = False
         self._state_dirty: bool = False
+        self._emulator_needs_resync: bool = False
         self._native_action_seq: int = 0
         self._abort_pending_inject: bool = False
         self._bot_paused: bool = False
         self._seed32: int | None = None if seed32 is None else (int(seed32) & 0xFFFFFFFF)
         self._on_c2s_packet: Callable[[bytes], None] | None = on_c2s_packet
         self._on_packet: Callable[[str, bytes, bool], None] | None = on_packet
+        self.session_epoch: int = 0
+        self._on_session_reset_callbacks: list[Callable[[str], None]] = []
         self._lock = threading.Lock()
-        self._checksum_lock = threading.Lock()
+        self._checksum_lock = threading.RLock()
         self._stop_event = threading.Event()
         self._reopen_event = threading.Event()
         self._stopping: bool = False
@@ -592,12 +719,19 @@ class PacketRelay:
         self._last_007d_at: float = 0.0
         self._last_traffic_at: float = 0.0
         self._last_sc_at: float = 0.0
-        self._ragexe_pid: int | None = None
+        self._ragexe_pid: int | None = int(target_pid) if target_pid else None
+        self.target_pid: int | None = int(target_pid) if target_pid else None
+        self.active_src_port: int | None = None
+        self._port_owner_cache: dict[int, tuple[int, float]] = {}
         self._watchdog_thread: threading.Thread | None = None
         self._last_params_check: float = 0.0
         self._c2s_lengths: dict[int, int] | None = None
         self._rewrite_queue: queue.Queue = queue.Queue()
         self._rewrite_thread: threading.Thread | None = None
+        self._inflight_cs_seqs: set[int] = set()
+        self._inflight_cs_raw: set[bytes] = set()
+        self._recent_signed_by_raw: dict[bytes, tuple[float, bytes]] = {}
+        self._recent_rewritten_frames: dict[bytes, tuple[bytes, float]] = {}
         # dedup WALK (0x035F): nunca re-enviar mesma célula dentro de 2 s
         self._walk_last_cell: tuple[int, int] | None = None
         self._walk_last_ts: float = 0.0
@@ -619,9 +753,55 @@ class PacketRelay:
             try:
                 from rathena_feed import DEFAULT_LENGTHS, packet_lengths
 
-                self._c2s_lengths = packet_lengths(DEFAULT_LENGTHS)
+                lengths = dict(packet_lengths(DEFAULT_LENGTHS))
             except Exception:
-                self._c2s_lengths = {}
+                lengths = {}
+            # Carrega comprimentos exatos C->S do catálogo reverso LATAM (docs/latam_packets_catalog.csv)
+            # para evitar drift de fronteira no fatiamento de checksum rolante.
+            cat_candidates = [
+                Path(__file__).resolve().parent / "docs" / "latam_packets_catalog.csv",
+                Path(os.path.dirname(sys.executable)) / "docs" / "latam_packets_catalog.csv",
+            ]
+            for cat_path in cat_candidates:
+                if not cat_path.is_file():
+                    continue
+                try:
+                    import csv as _csv
+
+                    with cat_path.open("r", encoding="utf-8", newline="") as fp:
+                        for row in _csv.DictReader(fp):
+                            if str(row.get("direcao", "")).strip() != "C->S":
+                                continue
+                            op_str = str(row.get("opcode_hex", "")).strip()
+                            sz_str = str(row.get("tamanho_latam", "")).strip()
+                            if op_str and sz_str:
+                                lengths[int(op_str, 16)] = int(sz_str)
+                    break
+                except Exception:
+                    pass
+            # Overrides/fallbacks exatos LATAM (tamanhos de corpo sem trailer +1B no fio)
+            latam_exact_c2s = {
+                0x0085: 5,
+                0x0089: 7,
+                0x00A7: 8,   # CZ_USE_ITEM (LATAM: <HHI, 9B no fio)
+                0x00BB: 5,
+                0x0305: 14,  # CZ_CLIENT_VERSION
+                0x035F: 5,   # CZ_REQUEST_MOVE2 (<H3s, 6B no fio)
+                0x0360: 6,   # CZ_REQUEST_TIME2 (<HI, 7B no fio)
+                0x0361: 5,
+                0x0362: 6,   # CZ_ITEM_PICKUP2 (<HI, 7B no fio)
+                0x0368: 6,
+                0x0369: 6,
+                0x0437: 7,   # CZ_REQUEST_ACT2 (<HIB, 8B no fio)
+                0x09D0: -1,  # CZ_GAMEGUARD_RES (var_len em [2:4])
+                0x0AF4: 11,  # CZ_USE_SKILL_TOGROUND2 (LATAM: <HHHHHB, 12B no fio)
+                0x0B1C: 2,
+                0x0BAF: 16,  # CZ_LATAM_EXT_0x0BAF
+                0x0C22: 12,  # CZ_LATAM_EXT_0x0C22
+            }
+            for op_k, op_len in latam_exact_c2s.items():
+                lengths[op_k] = op_len
+            self._c2s_lengths = lengths
         return self._c2s_lengths
 
     @property
@@ -860,10 +1040,28 @@ class PacketRelay:
         self._last_params_check = now
         return self.reload_checksum_params()
 
+    def add_session_reset_callback(self, callback: Callable[[str], None]) -> None:
+        """Registra callback chamado em nova conexão TCP, RST/EOF, 0x00B3, 0x0091 ou 0x0AC7."""
+        if not callable(callback):
+            return
+        with self._lock:
+            if callback not in self._on_session_reset_callbacks:
+                self._on_session_reset_callbacks.append(callback)
+
+    def _notify_session_reset(self, reason: str) -> None:
+        with self._lock:
+            callbacks = list(self._on_session_reset_callbacks)
+        for cb in callbacks:
+            try:
+                cb(reason)
+            except Exception as exc:
+                print(f"[PacketRelay] Aviso em callback session_reset ({reason}): {exc}", flush=True)
+
     def _reset_active_session_locked(
         self, *, clear_non_draining: bool = False, reset_engine: bool = True
     ) -> None:
         """Reseta todo estado da sessão ativa (streams não-drenando, fila de reescrita e engine de checksum)."""
+        self.session_epoch += 1
         if clear_non_draining:
             stale_keys = [
                 k for k in self._streams
@@ -873,9 +1071,14 @@ class PacketRelay:
             for k in stale_keys:
                 self._streams.pop(k, None)
         self._stream = None
+        self.active_src_port = None
         self._injected_seq_offset = 0
         self._injected_offset = 0
+        self.injected_packets_since_connect = 0
+        self._last_09cf_at = 0.0
+        self._awaiting_09d0 = False
         self._state_dirty = False
+        self._emulator_needs_resync = False
         self._abort_pending_inject = False
         self._bot_suspended_until = 0.0
         self._seen_accept = False
@@ -883,6 +1086,10 @@ class PacketRelay:
         self._disconnected = False
         self._walk_last_cell = None
         self._walk_c2s_last_cell = None
+        self._inflight_cs_seqs.clear()
+        self._inflight_cs_raw.clear()
+        self._recent_signed_by_raw.clear()
+        self._recent_rewritten_frames.clear()
         while not self._rewrite_queue.empty():
             try:
                 self._rewrite_queue.get_nowait()
@@ -1020,7 +1227,7 @@ class PacketRelay:
             self._map_loading_started_at = now
             self._last_map_transfer_at = now
             self._map_ready_at = 0.0
-            self._post_teleport_grace_until = max(self._post_teleport_grace_until, now + 0.25)
+            self._post_teleport_grace_until = max(self._post_teleport_grace_until, now + 0.85)
             self._seen_accept = False
             self._seen_007d = False
         if not already:
@@ -1034,9 +1241,9 @@ class PacketRelay:
             self._seen_accept = True
             self._disconnected = False
             self._bot_suspended_until = 0.0
-            self._post_teleport_grace_until = min(self._post_teleport_grace_until, now + 0.25)
-            self._teleport_pending_until = min(self._teleport_pending_until, now + 0.25)
             if self._map_loading:
+                self._post_teleport_grace_until = max(self._post_teleport_grace_until, now + 0.85)
+                self._teleport_pending_until = min(self._teleport_pending_until, now + 0.85)
                 self._map_loading = False
                 self._map_ready_at = 0.0
                 unlocked = True
@@ -1050,9 +1257,9 @@ class PacketRelay:
         with self._lock:
             if opcode in (0x0283, 0x02EB, 0x0073, 0x0A18):
                 self._seen_accept = True
-            self._post_teleport_grace_until = min(self._post_teleport_grace_until, now + 0.25)
-            self._teleport_pending_until = min(self._teleport_pending_until, now + 0.25)
             if self._map_loading:
+                self._post_teleport_grace_until = max(self._post_teleport_grace_until, now + 0.85)
+                self._teleport_pending_until = min(self._teleport_pending_until, now + 0.85)
                 self._map_loading = False
                 self._map_ready_at = 0.0
                 unlocked = True
@@ -1070,12 +1277,12 @@ class PacketRelay:
             now = time.monotonic()
             self._seen_007d = True
             self._last_007d_at = now
-            self._post_teleport_grace_until = min(max(self._post_teleport_grace_until, now + 0.25), now + 0.25)
-            self._teleport_pending_until = min(self._teleport_pending_until, now + 0.25)
             self._disconnected = False
             self._bot_suspended_until = 0.0
             self._abort_pending_inject = False
             if self._map_loading:
+                self._post_teleport_grace_until = max(self._post_teleport_grace_until, now + 0.85)
+                self._teleport_pending_until = min(self._teleport_pending_until, now + 0.85)
                 self._map_loading = False
                 self._map_ready_at = 0.0
                 unlocked = True
@@ -1086,10 +1293,18 @@ class PacketRelay:
         """Reseta apenas o engine (ThemidaSendEmulator) sem descartar o TcpStreamState ativo."""
         with self._checksum_lock:
             with self._lock:
-                self._injected_offset = 0
-                self._injected_seq_offset = 0
-                self._state_dirty = False
+                if self.injected_packets_since_connect <= 0:
+                    self._injected_offset = 0
+                    self._injected_seq_offset = 0
+                    self._state_dirty = False
+                else:
+                    self._state_dirty = True
+                self._emulator_needs_resync = False
                 self._abort_pending_inject = False
+                self._inflight_cs_seqs.clear()
+                self._inflight_cs_raw.clear()
+                self._recent_signed_by_raw.clear()
+                self._recent_rewritten_frames.clear()
                 while not self._rewrite_queue.empty():
                     try:
                         self._rewrite_queue.get_nowait()
@@ -1127,6 +1342,10 @@ class PacketRelay:
         self._stop_event.clear()
         self._reopen_event.clear()
         self._stopping = False
+        self._inflight_cs_seqs.clear()
+        self._inflight_cs_raw.clear()
+        self._recent_signed_by_raw.clear()
+        self._recent_rewritten_frames.clear()
         self._rewrite_queue = queue.Queue()
         self._rewrite_thread = threading.Thread(
             target=self._rewrite_loop, name="PacketRelayRewrite", daemon=True
@@ -1141,10 +1360,12 @@ class PacketRelay:
         return True
 
     def has_active_seq_offset(self) -> bool:
-        """Retorna True se a conexão TCP ativa teve pacotes injetados que alteraram o offset SEQ/ACK."""
+        """Retorna True se a conexão TCP ativa teve pacotes injetados que alteraram o offset SEQ/ACK ou checksum."""
         with self._lock:
             if not self._running:
                 return False
+            if self.injected_packets_since_connect > 0:
+                return True
             st = self._stream
             if st is not None and st.seq_delta != 0:
                 return True
@@ -1202,6 +1423,64 @@ class PacketRelay:
             except Exception:
                 pass
 
+    def graceful_drain_and_close(self, max_wait: float = 1.8, quiet_s: float = 0.35) -> None:
+        """Bloqueia novas injeções, drena pacotes C->S em trânsito e fecha o handle WinDivert."""
+        if self._stopping and not self.is_running():
+            return
+        self._bot_paused = True
+        self._abort_pending_inject = True
+        self.cancel_pending_injects()
+
+        if self.is_running() or (self._thread is not None and self._thread.is_alive()):
+            deadline = time.monotonic() + max(0.0, float(max_wait))
+            while time.monotonic() < deadline:
+                now = time.monotonic()
+                rewrite_idle = (
+                    self._rewrite_queue.empty()
+                    and getattr(self._rewrite_queue, "unfinished_tasks", 0) == 0
+                )
+                with self._lock:
+                    last_c2s = self._last_client_c2s_ts
+                    awaiting_09d0 = self._awaiting_09d0
+                    last_09cf = self._last_09cf_at
+                c2s_quiet = (last_c2s <= 0.0) or ((now - last_c2s) >= quiet_s)
+                not_loading = not self.is_map_loading()
+                gg_pending = awaiting_09d0 and (last_09cf > 0.0) and ((now - last_09cf) < 0.50)
+                if rewrite_idle and c2s_quiet and not_loading and not gg_pending:
+                    break
+                time.sleep(0.02)
+
+        with self._lock:
+            injected_total = int(self.injected_packets_since_connect)
+
+        resync_ok = False
+        resync_fn = getattr(self._engine, "resync_client_checksum_state", None)
+        if callable(resync_fn) and injected_total > 0:
+            try:
+                resync_fn()
+                resync_ok = True
+                print(
+                    f"[PacketRelay] Checksum nativo do Ragexe.exe resincronizado antes do detach "
+                    f"(injected_packets_since_connect={injected_total}).",
+                    flush=True,
+                )
+            except Exception as exc:
+                print(f"[PacketRelay] Aviso ao resincronizar checksum no detach: {exc}", flush=True)
+        elif injected_total == 0:
+            resync_ok = True
+            print(
+                "[PacketRelay] Detach limpo (injected_packets_since_connect=0; estado nativo intacto).",
+                flush=True,
+            )
+        else:
+            print(
+                f"[PacketRelay] Detach seguro: mantendo tradução SEQ/ACK e rewrite C->S em modo pass-through "
+                f"até troca de mapa/desconexão (injected_packets_since_connect={injected_total}).",
+                flush=True,
+            )
+
+        self.stop(force=resync_ok)
+
     def _find_active_ragexe_map_socket(self) -> tuple[str, int] | None:
         """Consulta conexões TCP ESTABLISHED externas de Ragexe.exe (excluindo loopback e 6900/6121)."""
         try:
@@ -1211,13 +1490,16 @@ class PacketRelay:
             return None
 
         proc = None
-        if self._ragexe_pid is not None:
+        preferred_pid = self.target_pid or self._ragexe_pid
+        if preferred_pid is not None:
             try:
-                cand = psutil.Process(self._ragexe_pid)
+                cand = psutil.Process(preferred_pid)
                 if (cand.name() or "").lower() == "ragexe.exe":
                     proc = cand
+                    self._ragexe_pid = int(preferred_pid)
             except (psutil.NoSuchProcess, psutil.AccessDenied):
-                self._ragexe_pid = None
+                if self.target_pid is None:
+                    self._ragexe_pid = None
         if proc is None:
             for p in psutil.process_iter(["pid", "name"]):
                 try:
@@ -1253,6 +1535,55 @@ class PacketRelay:
             return None
         preferred = [item for item in candidates if 22000 <= item[1] <= 22999]
         return preferred[-1] if preferred else candidates[-1]
+
+    def set_target_pid(self, pid: int | None) -> None:
+        """Define explicitamente o PID alvo do Ragexe.exe para isolamento multi-cliente."""
+        with self._lock:
+            self.target_pid = int(pid) if pid else None
+            self._ragexe_pid = self.target_pid
+            self._port_owner_cache.clear()
+            self.active_src_port = None
+
+    def _is_port_owned_by_target_pid(self, src_port: int, *, force_refresh: bool = False) -> bool:
+        """Verifica em cache se src_port pertence ao PID alvo (Ragexe.exe)."""
+        target_pid = self.target_pid or self._ragexe_pid
+        if target_pid is None:
+            self._find_active_ragexe_map_socket()
+            target_pid = self.target_pid or self._ragexe_pid
+        if target_pid is None:
+            return True
+        now = time.monotonic()
+        if not force_refresh:
+            cached = self._port_owner_cache.get(src_port)
+            if cached is not None and (now - cached[1]) < 15.0:
+                return cached[0] == target_pid
+        try:
+            import psutil
+        except ImportError:
+            return True
+        found_owner = 0
+        try:
+            proc = psutil.Process(target_pid)
+            for c in proc.net_connections(kind="tcp"):
+                if c.laddr and c.laddr.port:
+                    lport = int(c.laddr.port)
+                    self._port_owner_cache[lport] = (target_pid, now)
+                    if lport == src_port:
+                        found_owner = target_pid
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+        if found_owner == target_pid:
+            return True
+        try:
+            for c in psutil.net_connections(kind="tcp"):
+                if c.laddr and c.laddr.port and int(c.laddr.port) == src_port:
+                    owner_pid = int(c.pid or 0)
+                    self._port_owner_cache[src_port] = (owner_pid, now)
+                    return owner_pid == target_pid
+        except Exception:
+            pass
+        self._port_owner_cache[src_port] = (0, now)
+        return False
 
     def _watchdog_loop(self) -> None:
         """Verifica a cada 2.0s se o socket ativo do Ragexe.exe divergiu do alvo WinDivert."""
@@ -1333,33 +1664,64 @@ class PacketRelay:
                 break
         self._running = False
 
+    @staticmethod
+    def _is_unicorn_timeout_error(exc: Exception) -> bool:
+        msg = str(exc)
+        if "insns=0/" in msg or "timed out" in msg.lower():
+            return True
+        idx = msg.find("elapsed=")
+        if idx != -1:
+            tail = msg[idx + 8 :]
+            end_idx = tail.find("ms/")
+            if end_idx != -1:
+                try:
+                    elapsed_ms = float(tail[:end_idx])
+                    rest = tail[end_idx + 3 :]
+                    lim_end = rest.find("ms")
+                    if lim_end != -1:
+                        limit_ms = float(rest[:lim_end])
+                        if elapsed_ms >= limit_ms * 0.95:
+                            return True
+                except ValueError:
+                    pass
+        return False
+
     def _rewrite_loop(self) -> None:
         """Re-assina frames C->S em thread dedicada (ordem FIFO) para nao bloquear a captura WinDivert."""
         while True:
             item = self._rewrite_queue.get()
             if item is None:
                 break
+            orig_tcp_seq_item: int | None = None
+            raw_orig_item: bytes | None = None
             try:
                 if len(item) == 8:
                     w, pkt, payload, stream_from_syn, do_rewrite, modified, orig_tcp_seq, conn_key = item
                 else:
                     w, pkt, payload, stream_from_syn, do_rewrite, modified, orig_tcp_seq = item
                     conn_key = None
+                orig_tcp_seq_item = orig_tcp_seq
+                raw_orig_item = payload if payload else None
                 sent = False
+                drop_unsigned = False
+                retransmit_cached = False
                 send_div = self._divert or w
                 with self._checksum_lock:
-                    if do_rewrite and payload:
+                    if (do_rewrite or self.injected_packets_since_connect > 0) and payload:
                         try:
                             cached_payload: bytes | None = None
                             with self._lock:
                                 st = self._streams.get(conn_key) if conn_key is not None else self._stream
                                 if st is not None:
-                                    cached_payload = _lookup_cached_rewrite(
-                                        st.rewritten_by_seq, orig_tcp_seq, len(payload)
-                                    )
+                                    cached_payload = st.signed_cache.get((orig_tcp_seq, payload))
+                                    if cached_payload is None:
+                                        cached_payload = _lookup_cached_rewrite(
+                                            st.rewritten_by_seq, orig_tcp_seq, len(payload)
+                                        )
                             if st is None:
                                 do_rewrite = False
                             elif cached_payload is not None and len(cached_payload) == len(payload):
+                                retransmit_cached = True
                                 if cached_payload != payload:
                                     pkt.payload = cached_payload
                                     payload = cached_payload
@@ -1370,66 +1732,144 @@ class PacketRelay:
                                     flush=True,
                                 )
                             else:
-                                frames = _slice_ro_frames(payload, self._get_c2s_lengths(), is_c2s=True)
-                                rewritten_frames: list[bytes] = []
-                                for frame in frames:
-                                    if len(frame) >= 3:
+                                raw_orig_payload = payload
+                                with self._lock:
+                                    st_cur = self._streams.get(conn_key) if conn_key is not None else self._stream
+                                    prev_partial = bytes(st_cur.c2s_partial_buf) if st_cur is not None else b""
+                                    prev_rem = int(st_cur.c2s_expected_rem) if st_cur is not None else 0
+                                parsed = _parse_c2s_stream_segments(
+                                    prev_partial, prev_rem, raw_orig_payload, self._get_c2s_lengths()
+                                )
+                                if parsed is None:
+                                    op_bad = struct.unpack_from("<H", raw_orig_payload, 0)[0] if len(raw_orig_payload) >= 2 else 0
+                                    print(
+                                        f"[PacketRelay] C->S opcode desconhecido ou desalinhado op=0x{op_bad:04X} "
+                                        f"len={len(raw_orig_payload)}; abortando rewrite e repassando TCP original.",
+                                        flush=True,
+                                    )
+                                    with self._lock:
+                                        st_cur = self._streams.get(conn_key) if conn_key is not None else self._stream
+                                        if st_cur is not None:
+                                            st_cur.c2s_partial_buf.clear()
+                                            st_cur.c2s_expected_rem = 0
+                                    new_payload = raw_orig_payload
+                                else:
+                                    complete_frames, new_partial, new_rem = parsed
+                                    if self.injected_packets_since_connect > 0 and not complete_frames and len(raw_orig_payload) >= 3:
+                                        op_stalled = struct.unpack_from("<H", raw_orig_payload, 0)[0]
+                                        print(
+                                            f"[PacketRelay] C->S fragmentado op=0x{op_stalled:04X} len={len(raw_orig_payload)} "
+                                            f"(repassando sem drop; new_rem={new_rem}).",
+                                            flush=True,
+                                        )
+                                    out_buf = bytearray(raw_orig_payload)
+                                    for chk_idx, frame in complete_frames:
+                                        if len(frame) < 3:
+                                            continue
+                                        frame_key = bytes(frame)
+                                        op = struct.unpack_from("<H", frame_key, 0)[0]
+                                        with self._lock:
+                                            st_cur = self._streams.get(conn_key) if conn_key is not None else self._stream
+                                            cnt = (st_cur.packet_counter + 1) if st_cur is not None else 0
+                                            native_cnt = st_cur.native_c2s_count if st_cur is not None else 0
+                                            inj_cnt = int(self.injected_packets_since_connect)
+                                        chk_orig = frame[-1]
+                                        raw_orig = frame.hex()
+                                        t0_rw = time.perf_counter()
+                                        new_frame: bytes | None = None
+                                        max_attempts = 3
+                                        for attempt in range(1, max_attempts + 1):
+                                            try:
+                                                new_frame = self._engine.rewrite_client_packet(
+                                                    frame,
+                                                    {
+                                                        "stream": st_cur,
+                                                        "counter": cnt,
+                                                        "native_c2s_count": native_cnt,
+                                                        "injected_packets_since_connect": inj_cnt,
+                                                    },
+                                                )
+                                                break
+                                            except Exception as rw_exc:
+                                                if attempt < max_attempts and self._is_unicorn_timeout_error(rw_exc):
+                                                    print(
+                                                        f"[PacketRelay] Unicorn timeout em op=0x{op:04X} "
+                                                        f"(tentativa {attempt}/{max_attempts}), retentando...",
+                                                        flush=True,
+                                                    )
+                                                    time.sleep(0.005)
+                                                    continue
+                                                raise
+                                        assert new_frame is not None
+                                        out_buf[chk_idx] = new_frame[-1]
+                                        chk_new = new_frame[-1]
+                                        raw_new_bytes = bytes(frame[:-1] + bytes((chk_new,)))
                                         with self._lock:
                                             st_cur = self._streams.get(conn_key) if conn_key is not None else self._stream
                                             if st_cur is not None:
                                                 st_cur.packet_counter += 1
-                                            cnt = st_cur.packet_counter if st_cur is not None else 0
-                                        chk_orig = frame[-1]
-                                        raw_orig = frame.hex()
-                                        t0_rw = time.perf_counter()
-                                        new_frame = self._engine.rewrite_client_packet(
-                                            frame, {"stream": st_cur, "counter": cnt}
-                                        )
                                         dt_ms = (time.perf_counter() - t0_rw) * 1000.0
-                                        chk_new = new_frame[-1]
-                                        raw_new = new_frame.hex()
-                                        op = struct.unpack_from("<H", frame, 0)[0]
+                                        raw_new = raw_new_bytes.hex()
                                         print(
                                             f"[PacketRelay] rewrite C->S op=0x{op:04X} len={len(frame)} "
                                             f"chk=0x{chk_orig:02X}->0x{chk_new:02X} "
                                             f"raw_orig={raw_orig} raw_new={raw_new} (dt={dt_ms:.1f}ms)",
                                             flush=True,
                                         )
-                                        rewritten_frames.append(new_frame)
-                                    else:
-                                        rewritten_frames.append(frame)
-                                new_payload = b"".join(rewritten_frames)
+                                    with self._lock:
+                                        st_cur = self._streams.get(conn_key) if conn_key is not None else self._stream
+                                        if st_cur is not None:
+                                            st_cur.c2s_partial_buf = bytearray(new_partial)
+                                            st_cur.c2s_expected_rem = new_rem
+                                    new_payload = bytes(out_buf)
                                 if len(new_payload) == len(payload):
+                                    now_done = time.monotonic()
                                     with self._lock:
                                         st_cur = self._streams.get(conn_key) if conn_key is not None else self._stream
                                         if st_cur is not None:
                                             st_cur.rewritten_by_seq[orig_tcp_seq] = new_payload
+                                            st_cur.signed_cache[(orig_tcp_seq, raw_orig_payload)] = new_payload
+                                        self._recent_signed_by_raw[raw_orig_payload] = (now_done, new_payload)
+                                        stale_raw = [
+                                            k for k, (ts, _) in self._recent_signed_by_raw.items()
+                                            if (now_done - ts) > 1.5
+                                        ]
+                                        for k in stale_raw:
+                                            del self._recent_signed_by_raw[k]
                                     if new_payload != payload:
                                         pkt.payload = new_payload
                                         payload = new_payload
                                         modified = True
-                                    else:
-                                        # Estado do emulador voltou a bater com o raw_orig do cliente
-                                        self._state_dirty = False
                         except Exception as exc:
                             print(f"[PacketRelay] ERRO _rewrite_loop (re-assinar {len(payload)}B): {exc}", flush=True)
 
-                    try:
-                        if modified or do_rewrite:
-                            pkt.recalculate_checksums()
-                        send_div.send(pkt)
-                        sent = True
-                    except Exception as exc:
-                        if not self._stop_event.is_set():
-                            print(f"[PacketRelay] ERRO _rewrite_loop (envio C->S): {exc}", flush=True)
-                        try:
-                            pkt.recalculate_checksums()
-                            fallback_div = self._divert or send_div
-                            fallback_div.send(pkt)
-                            sent = True
-                        except Exception as exc2:
-                            if not self._stop_event.is_set():
-                                print(f"[PacketRelay] ERRO _rewrite_loop (fallback envio C->S): {exc2}", flush=True)
+                    if not drop_unsigned:
+                        with self._lock:
+                            st_send = self._streams.get(conn_key) if conn_key is not None else self._stream
+                            if st_send is not None and orig_tcp_seq is not None and pkt.tcp is not None:
+                                mapped_seq = st_send.sent_seq_by_orig.get(orig_tcp_seq)
+                                if mapped_seq is None:
+                                    mapped_seq = (orig_tcp_seq + st_send.seq_delta) & 0xFFFFFFFF
+                                    st_send.sent_seq_by_orig[orig_tcp_seq] = mapped_seq
+                                if pkt.tcp.seq_num != mapped_seq:
+                                    pkt.tcp.seq_num = mapped_seq
+                                    modified = True
+                            try:
+                                if modified or do_rewrite or retransmit_cached:
+                                    pkt.recalculate_checksums()
+                                send_div.send(pkt)
+                                sent = True
+                            except Exception as exc:
+                                if not self._stop_event.is_set():
+                                    print(f"[PacketRelay] ERRO _rewrite_loop (envio C->S): {exc}", flush=True)
+                                try:
+                                    pkt.recalculate_checksums()
+                                    fallback_div = self._divert or send_div
+                                    fallback_div.send(pkt)
+                                    sent = True
+                                except Exception as exc2:
+                                    if not self._stop_event.is_set():
+                                        print(f"[PacketRelay] ERRO _rewrite_loop (fallback envio C->S): {exc2}", flush=True)
 
                 if sent and do_rewrite and payload:
                     self._log_dialog_c2s(payload)
@@ -1447,6 +1887,12 @@ class PacketRelay:
                 if not self._stop_event.is_set():
                     print(f"[PacketRelay] ERRO _rewrite_loop: {exc}", flush=True)
             finally:
+                if orig_tcp_seq_item is not None or raw_orig_item is not None:
+                    with self._lock:
+                        if orig_tcp_seq_item is not None:
+                            self._inflight_cs_seqs.discard(orig_tcp_seq_item)
+                        if raw_orig_item is not None:
+                            self._inflight_cs_raw.discard(raw_orig_item)
                 self._rewrite_queue.task_done()
 
     def _log_dialog_c2s(self, payload: bytes) -> None:
@@ -1476,7 +1922,7 @@ class PacketRelay:
                     flush=True,
                 )
 
-    _NATIVE_ACTION_OPCODES = frozenset((0x035F, 0x0360, 0x00A7))
+    _NATIVE_ACTION_OPCODES = frozenset((0x035F, 0x0437, 0x00A7))
 
     def _contains_native_action_opcode(self, payload: bytes) -> bool:
         """Retorna True se o payload C->S nativo contiver movimento/ação (0x035F, 0x0360, 0x00A7)."""
@@ -1514,6 +1960,7 @@ class PacketRelay:
         modified = False
         should_rewrite = False
         fast_forward_raw = False
+        drop_duplicate_inflight = False
 
         drain_forward = False
         drain_modified = False
@@ -1545,12 +1992,19 @@ class PacketRelay:
                         if not any(k[1] == drain_port or k[3] == drain_port for k in self._streams):
                             self._draining_ports.discard(drain_port)
                     drain_forward = True
-                elif tcp.syn and not tcp.ack and tcp.dst_port not in (443, 4500, 6121, 6900) and self._map_loading:
+                elif (
+                    tcp.syn
+                    and not tcp.ack
+                    and tcp.dst_port not in (443, 4500, 6121, 6900)
+                    and self._map_loading
+                    and self._is_port_owned_by_target_pid(int(tcp.src_port), force_refresh=True)
+                ):
                     if cur_port > 0 and cur_port != int(tcp.dst_port):
                         self._draining_ports.add(cur_port)
                     self._port = int(tcp.dst_port)
                     cur_port = self._port
                     self._reset_active_session_locked(clear_non_draining=True)
+                    self._notify_session_reset("nova_conexao_tcp")
                 else:
                     w.send(pkt)
                     return
@@ -1560,8 +2014,22 @@ class PacketRelay:
             w.send(pkt)
             return
 
+        session_reset_reason: str | None = None
         with self._lock:
-            is_outbound_hint = (tcp.dst_port == self._port)
+            cur_port = self._port
+            is_outbound_hint = (tcp.dst_port == cur_port)
+            pkt_src_port = int(tcp.src_port) if is_outbound_hint else int(tcp.dst_port)
+            active_src = self.active_src_port
+            is_new_syn = (len(payload) == 0 and tcp.syn and is_outbound_hint and not tcp.ack)
+            if active_src is not None and pkt_src_port == active_src:
+                port_ok = True
+            else:
+                port_ok = self._is_port_owned_by_target_pid(pkt_src_port, force_refresh=is_new_syn)
+                if port_ok:
+                    self.active_src_port = pkt_src_port
+        if not port_ok:
+            w.send(pkt)
+            return
 
         new_syn_log: str | None = None
         outbound_sent = False
@@ -1587,6 +2055,8 @@ class PacketRelay:
                                 self._initialized_tcp_pairs.clear()
                             self._initialized_tcp_pairs.add(port_pair)
                             self._reset_active_session_locked(clear_non_draining=True)
+                            session_reset_reason = "nova_conexao_tcp"
+                            self.active_src_port = int(tcp.src_port)
                             st = TcpStreamState(
                                 src_addr=pkt.src_addr,
                                 src_port=tcp.src_port,
@@ -1604,8 +2074,8 @@ class PacketRelay:
                             self._streams[conn_key] = st
                             self._stream = st
                             new_syn_log = (
-                                f"[PacketRelay] Nova conexão TCP -> {pkt.dst_addr}:{tcp.dst_port} "
-                                f"(src_port={tcp.src_port}); estado resetado."
+                                f"[PacketRelay] Nova conexão TCP PID={self.target_pid or self._ragexe_pid} -> "
+                                f"{pkt.dst_addr}:{tcp.dst_port} (src_port={tcp.src_port}); estado resetado."
                             )
                         else:
                             st = self._streams.get(conn_key)
@@ -1639,9 +2109,33 @@ class PacketRelay:
                             st.native_c2s_count += 1
                             self._last_client_c2s_ts = time.monotonic()
                             self._client_input_seq += 1
+                            if self._awaiting_09d0 and len(payload) >= 2:
+                                for c2s_f in _slice_ro_frames(payload, self._get_c2s_lengths(), is_c2s=True):
+                                    if len(c2s_f) >= 2 and struct.unpack_from("<H", c2s_f, 0)[0] == 0x09D0:
+                                        self._awaiting_09d0 = False
+                                        break
                             if self._contains_native_action_opcode(payload):
                                 self._native_action_seq += 1
                                 self._abort_pending_inject = True
+                        if (
+                            self.injected_packets_since_connect > 0
+                            and payload
+                            and len(payload) >= 3
+                            and not tcp.syn
+                        ):
+                            orig_tcp_seq = tcp.seq_num & 0xFFFFFFFF
+                            st.sent_seq_by_orig[orig_tcp_seq] = orig_tcp_seq
+                            if self._rewrite_thread is None or not self._rewrite_thread.is_alive():
+                                self._rewrite_thread = threading.Thread(
+                                    target=self._rewrite_loop, name="PacketRelayRewrite", daemon=True
+                                )
+                                self._rewrite_thread.start()
+                            self._inflight_cs_seqs.add(orig_tcp_seq)
+                            self._inflight_cs_raw.add(payload)
+                            should_rewrite = True
+                            self._rewrite_queue.put(
+                                (w, pkt, payload, bool(st.from_syn), True, modified, orig_tcp_seq, conn_key)
+                            )
                     else:
                         self._stream = st
                         st.interface = pkt.interface
@@ -1651,6 +2145,11 @@ class PacketRelay:
                             st.native_c2s_count += 1
                             self._last_client_c2s_ts = time.monotonic()
                             self._client_input_seq += 1
+                            if self._awaiting_09d0 and len(payload) >= 2:
+                                for c2s_f in _slice_ro_frames(payload, self._get_c2s_lengths(), is_c2s=True):
+                                    if len(c2s_f) >= 2 and struct.unpack_from("<H", c2s_f, 0)[0] == 0x09D0:
+                                        self._awaiting_09d0 = False
+                                        break
                             if self._contains_native_action_opcode(payload):
                                 self._native_action_seq += 1
                                 self._abort_pending_inject = True
@@ -1659,28 +2158,63 @@ class PacketRelay:
                         new_next = (tcp.seq_num + step) & 0xFFFFFFFF
                         if ((new_next - st.next_client_seq) & 0xFFFFFFFF) < 0x80000000:
                             st.next_client_seq = new_next
-                        if st.seq_delta:
-                            tcp.seq_num = (tcp.seq_num + st.seq_delta) & 0xFFFFFFFF
+                        mapped_seq = st.sent_seq_by_orig.get(orig_tcp_seq) if step > 0 else None
+                        if mapped_seq is not None:
+                            if tcp.seq_num != mapped_seq:
+                                tcp.seq_num = mapped_seq
+                                modified = True
+                        elif st.seq_delta:
+                            tcp.seq_num = (orig_tcp_seq + st.seq_delta) & 0xFFFFFFFF
+                            if step > 0:
+                                st.sent_seq_by_orig[orig_tcp_seq] = tcp.seq_num
                             modified = True
+                        elif step > 0:
+                            st.sent_seq_by_orig[orig_tcp_seq] = orig_tcp_seq
+                        if len(st.sent_seq_by_orig) > 1024:
+                            st.sent_seq_by_orig.pop(next(iter(st.sent_seq_by_orig)))
                         if st.ack_delta:
                             tcp.ack_num = (tcp.ack_num + st.ack_delta) & 0xFFFFFFFF
                             modified = True
-                        # Bypass de rewrite quando _state_dirty == False (estado sincronizado com o cliente).
-                        # Só aciona Unicorn rewrite quando _state_dirty for True.
+                        # Pass-through puro quando injected_packets_since_connect == 0.
+                        # Assim que injected_packets_since_connect > 0, TODO segmento C->S do Ragexe.exe
+                        # (incluindo CZ_GAMEGUARD_RES 0x09D0, 0x035F/0x0437 manuais, keepalive 0x0360)
+                        # DEVE ser fatiado, passo-a-passo no ThemidaSendEmulator e re-assinado antes do envio.
                         if (
-                            not self._map_loading
-                            and self._state_dirty
+                            self.injected_packets_since_connect > 0
                             and payload
                             and len(payload) >= 3
                             and not tcp.syn
-                            and self._engine.is_calibrated()
-                            and self._rewrite_thread is not None
-                            and self._rewrite_thread.is_alive()
                         ):
-                            should_rewrite = True
-                            self._rewrite_queue.put(
-                                (w, pkt, payload, bool(st.from_syn), True, modified, orig_tcp_seq, conn_key)
-                            )
+                            if self._rewrite_thread is None or not self._rewrite_thread.is_alive():
+                                self._rewrite_thread = threading.Thread(
+                                    target=self._rewrite_loop, name="PacketRelayRewrite", daemon=True
+                                )
+                                self._rewrite_thread.start()
+                            stale_raw = [
+                                k for k, (ts, _) in self._recent_signed_by_raw.items()
+                                if (now - ts) > 1.5
+                            ]
+                            for k in stale_raw:
+                                del self._recent_signed_by_raw[k]
+                            cached_signed = st.signed_cache.get((orig_tcp_seq, payload))
+                            if cached_signed is None:
+                                cached_signed = _lookup_cached_rewrite(
+                                    st.rewritten_by_seq, orig_tcp_seq, len(payload)
+                                )
+                            if cached_signed is not None and len(cached_signed) == len(payload):
+                                if cached_signed != payload:
+                                    pkt.payload = cached_signed
+                                    payload = cached_signed
+                                    modified = True
+                            elif orig_tcp_seq in self._inflight_cs_seqs:
+                                drop_duplicate_inflight = True
+                            else:
+                                self._inflight_cs_seqs.add(orig_tcp_seq)
+                                self._inflight_cs_raw.add(payload)
+                                should_rewrite = True
+                                self._rewrite_queue.put(
+                                    (w, pkt, payload, bool(st.from_syn), True, modified, orig_tcp_seq, conn_key)
+                                )
                     if (tcp.fin or tcp.rst) and not should_rewrite:
                         self._streams.pop(conn_key, None)
                         if self._stream is st:
@@ -1705,7 +2239,9 @@ class PacketRelay:
                     elif st is not None:
                         self._stream = st
                         st.updated_at = now
-                        st.next_server_seq = (tcp.seq_num + step) & 0xFFFFFFFF
+                        new_srv_next = (tcp.seq_num + step) & 0xFFFFFFFF
+                        if ((new_srv_next - st.next_server_seq) & 0xFFFFFFFF) < 0x80000000:
+                            st.next_server_seq = new_srv_next
                         if st.seq_delta:
                             tcp.ack_num = (tcp.ack_num - st.seq_delta) & 0xFFFFFFFF
                             modified = True
@@ -1721,25 +2257,50 @@ class PacketRelay:
                             ]
                             for seq in acked_seqs:
                                 del st.rewritten_by_seq[seq]
+                        if st.signed_cache:
+                            client_ack = tcp.ack_num & 0xFFFFFFFF
+                            acked_keys = [
+                                key
+                                for key, cached in st.signed_cache.items()
+                                if ((client_ack - ((key[0] + len(cached)) & 0xFFFFFFFF)) & 0xFFFFFFFF) < 0x80000000
+                            ]
+                            for key in acked_keys:
+                                del st.signed_cache[key]
                     if tcp.fin or tcp.rst:
+                        reason = "RST" if tcp.rst else "EOF"
+                        print(
+                            f"[PacketRelay] Conexão encerrada pelo servidor ({reason}) porta={self._port}",
+                            flush=True,
+                        )
+                        was_active = (self._stream is st) or not (
+                            int(tcp.src_port) in self._draining_ports
+                            or int(tcp.dst_port) in self._draining_ports
+                        )
                         self._streams.pop(conn_key, None)
                         if self._stream is st:
                             self._stream = None
+                        if was_active:
+                            self.session_epoch += 1
+                            session_reset_reason = f"disconnect_{'rst' if tcp.rst else 'eof'}"
                         if self._passthrough_only and not self._streams and not self._draining_ports:
                             self._stop_event.set()
                 active_st = self._streams.get(conn_key)
                 stream_from_syn = bool(active_st.from_syn) if active_st is not None else False
 
-            if is_outbound_hint and is_outbound and not fast_forward_raw and not should_rewrite:
+            if is_outbound_hint and is_outbound and not fast_forward_raw and not should_rewrite and not drop_duplicate_inflight:
                 if modified:
                     pkt.recalculate_checksums()
                 w.send(pkt)
                 outbound_sent = True
-                if payload and not tcp.syn and not self._state_dirty:
-                    try:
-                        self._engine.sync_passive()
-                    except Exception:
-                        pass
+
+        if is_outbound_hint and is_outbound and outbound_sent and payload and not tcp.syn and not self._state_dirty:
+            try:
+                self._engine.sync_passive()
+            except Exception:
+                pass
+
+        if session_reset_reason is not None:
+            self._notify_session_reset(session_reset_reason)
 
         if new_syn_log is not None:
             print(new_syn_log, flush=True)
@@ -1762,6 +2323,10 @@ class PacketRelay:
                     alt_op = struct.unpack_from("<H", frame, 4)[0]
                     if alt_op in (0x0283, 0x02EB, 0x0A18, 0x0073):
                         sc_op = alt_op
+                if sc_op == 0x09CF:
+                    with self._lock:
+                        self._last_09cf_at = time.monotonic()
+                        self._awaiting_09d0 = True
                 if sc_op == 0x0BC7:
                     # Kick do servidor — para qualquer injeção e marca sessão como desconectada até novo login/mapa
                     with self._lock:
@@ -1771,14 +2336,37 @@ class PacketRelay:
                         self._walk_last_cell = None
                         self._injected_offset = 0
                         self._injected_seq_offset = 0
+                        self.injected_packets_since_connect = 0
+                        self._awaiting_09d0 = False
                         self._state_dirty = False
+                        self._emulator_needs_resync = False
+                        self.session_epoch += 1
                     print(
                         "[PacketRelay] 0x0BC7 ZC_NOTIFY_BAN — sessão marcada como desconectada; "
                         "injeções interrompidas até novo login/mapa.",
                         flush=True,
                     )
+                    self._notify_session_reset("0x0BC7")
+                if sc_op == 0x00B3:
+                    with self._lock:
+                        self.injected_packets_since_connect = 0
+                        self._state_dirty = False
+                        self._emulator_needs_resync = False
+                        self._post_teleport_grace_until = max(self._post_teleport_grace_until, time.monotonic() + 0.85)
+                        if self._stream is not None:
+                            self._stream.injected_count = 0
+                        if len(frame) < 3 or frame[2] == 0:
+                            self.session_epoch += 1
+                    if len(frame) < 3 or frame[2] == 0:
+                        self._notify_session_reset("0x00B3")
                 if sc_op in (0x0091, 0x0AC5, 0x0AC7, 0x0092):
+                    if sc_op == 0x0091 and self.injected_packets_since_connect > 0:
+                        self._emulator_needs_resync = True
                     self.begin_map_loading()
+                    if sc_op in (0x0091, 0x0AC7, 0x0092):
+                        with self._lock:
+                            self.session_epoch += 1
+                        self._notify_session_reset(f"0x{sc_op:04X}")
                     if sc_op != 0x0091:
                         target = _extract_server_move_target(frame)
                         if target is not None:
@@ -1832,7 +2420,7 @@ class PacketRelay:
                     pass
             return
 
-        if not outbound_sent:
+        if not outbound_sent and not should_rewrite and not drop_duplicate_inflight:
             if modified:
                 pkt.recalculate_checksums()
             w.send(pkt)
@@ -1845,7 +2433,7 @@ class PacketRelay:
                                 self._engine.sync_passive()
                     except Exception:
                         pass
-            if is_outbound and self._map_loading:
+            if is_outbound and (self._map_loading or self._emulator_needs_resync):
                 is_actor_init = False
                 if len(payload) >= 2 and struct.unpack_from("<H", payload, 0)[0] == 0x007D:
                     is_actor_init = True
@@ -1856,10 +2444,21 @@ class PacketRelay:
                             is_actor_init = True
                     except Exception:
                         pass
-                if not is_actor_init and len(payload) in (2, 3) and not tcp.syn and not tcp.fin:
+                if not is_actor_init and self._map_loading and len(payload) in (2, 3) and not tcp.syn and not tcp.fin:
                     if self._seen_accept or self._last_sc_at > self._map_loading_started_at:
                         is_actor_init = True
                 if is_actor_init:
+                    if self._emulator_needs_resync:
+                        try:
+                            with self._checksum_lock:
+                                self._engine.reset()
+                            self._emulator_needs_resync = False
+                            print("[PacketRelay] ThemidaSendEmulator ressincronizado pós-0x0091/0x007D.", flush=True)
+                        except Exception as exc:
+                            print(
+                                f"[PacketRelay] ERRO ao ressincronizar ThemidaSendEmulator pós-0x0091/0x007D: {exc}",
+                                flush=True,
+                            )
                     self.on_client_actor_init()
             if is_outbound:
                 if len(payload) >= 36:
@@ -1938,6 +2537,22 @@ class PacketRelay:
         start_input_seq = self._client_input_seq
         start_native_action_seq = self._native_action_seq
         self._abort_pending_inject = False
+        while True:
+            wait_s = 0.250 - (time.monotonic() - self._last_inject_ts)
+            if wait_s <= 0.0:
+                break
+            time.sleep(min(wait_s, 0.250))
+            if (
+                self._stopping
+                or self._disconnected
+                or self._bot_paused
+                or self.is_bot_suspended
+                or self.is_client_input_active()
+                or self._client_input_seq != start_input_seq
+                or self._abort_pending_inject
+                or self._native_action_seq != start_native_action_seq
+            ):
+                return False
         if self._rewrite_thread is not None and self._rewrite_thread.is_alive():
             self._rewrite_queue.join()
         if (
@@ -1956,7 +2571,15 @@ class PacketRelay:
                 div = self._divert
                 if not self._running or self._passthrough_only or div is None or st is None:
                     return False
+                if st.native_c2s_count < 1:
+                    return False
                 if not st.from_syn and st.native_c2s_count < self._min_native_c2s_for_attach:
+                    return False
+                if not self._engine.is_calibrated():
+                    print(
+                        "[PacketRelay] Abortando inject_c2s: engine de checksum não calibrado.",
+                        flush=True,
+                    )
                     return False
                 if self._port in (4500, 6121, 6900):
                     return False
@@ -1982,9 +2605,10 @@ class PacketRelay:
                 if is_walk_op:
                     b0, b1, b2 = wire_payload[2], wire_payload[3], wire_payload[4]
                     walk_cell = ((b0 << 2) | (b1 >> 6), ((b1 & 0x3F) << 4) | (b2 >> 4))
-                    if self._walk_last_cell == walk_cell and (now_inj - self._walk_last_ts) < 0.65:
-                        return True
-                if (is_walk_op or not bypass_cooldown) and (now_inj - self._last_inject_ts) < 0.180:
+                    if self._walk_last_cell == walk_cell:
+                        return False
+                min_inject_gap = 0.250
+                if (now_inj - self._last_inject_ts) < min_inject_gap:
                     return False
                 if use_checksum_engine:
                     if not self._engine.is_calibrated():
@@ -1999,6 +2623,8 @@ class PacketRelay:
                             {
                                 "stream": st,
                                 "counter": st.packet_counter + 1,
+                                "native_c2s_count": st.native_c2s_count,
+                                "injected_packets_since_connect": self.injected_packets_since_connect,
                                 "skip_xor": skip_xor,
                                 "commit_state": True,
                                 "force_refresh": (self._injected_offset == 0),
@@ -2044,7 +2670,7 @@ class PacketRelay:
                     )
 
                 seq = (st.next_client_seq + st.seq_delta) & 0xFFFFFFFF
-                ack = st.next_server_seq
+                ack = (st.next_server_seq + st.ack_delta) & 0xFFFFFFFF
 
                 ip_id = self._ip_id_counter
                 self._ip_id_counter = (self._ip_id_counter % 0xFFFF) + 1
@@ -2065,6 +2691,7 @@ class PacketRelay:
                 pkt.recalculate_checksums()
                 st.seq_delta = (st.seq_delta + len(payload)) & 0xFFFFFFFF
                 st.injected_count += 1
+                self.injected_packets_since_connect += 1
                 div.send(pkt)
                 done_inj = time.monotonic()
                 self._last_inject_ts = done_inj
@@ -2112,10 +2739,9 @@ class PacketRelay:
         if self._bot_paused or now < self._bot_suspended_until or now < self._teleport_pending_until or now < self._post_teleport_grace_until:
             return False
         cell = (int(x), int(y))
-        _WALK_DEDUP_S = 2.0
         if self._walk_c2s_last_cell == cell and (now - self._walk_c2s_last_ts) < 0.4:
             return False
-        if self._walk_last_cell == cell and (now - self._walk_last_ts) < _WALK_DEDUP_S:
+        if self._walk_last_cell == cell:
             return False
         self._walk_c2s_last_cell = cell
         self._walk_c2s_last_ts = now
@@ -2143,11 +2769,16 @@ class PacketRelay:
         action_type: int | None = None,
         seed32: int | None = None,
         encode: bool = False,
+        bypass_cooldown: bool | None = None,
     ) -> bool:
         """Injeta acao/ataque CZ_REQUEST_ACT2 (0x0437) no fluxo TCP C->S."""
         act = (0x07 if continuous else 0x00) if action_type is None else (int(action_type) & 0xFF)
+        bp = bool(continuous) if bypass_cooldown is None else bool(bypass_cooldown)
         return self.send_client_packet(
-            RagnarokPacketCodec.pack_action(target_id, act), seed32=seed32, encode=encode
+            RagnarokPacketCodec.pack_action(target_id, act),
+            seed32=seed32,
+            encode=encode,
+            bypass_cooldown=bp,
         )
 
     def sit(self, player_aid: int | None = None, *, seed32: int | None = None, encode: bool = False) -> bool:
@@ -2323,17 +2954,19 @@ class PacketRelay:
         x: int,
         y: int,
         *,
+        flag: int = 0,
         seed32: int | None = None,
         encode: bool = False,
     ) -> bool:
-        """Injeta CZ_USE_SKILL_TOGROUND (0x0366, 10B) no fluxo TCP C->S."""
+        """Injeta CZ_USE_SKILL_TOGROUND2 (0x0AF4, 11B LATAM: <HHHHHB) no fluxo TCP C->S."""
         pkt = struct.pack(
-            "<HHHHH",
-            0x0366,
+            "<HHHHHB",
+            0x0AF4,
             int(skill_lv) & 0xFFFF,
             int(skill_id) & 0xFFFF,
             int(x) & 0xFFFF,
             int(y) & 0xFFFF,
+            int(flag) & 0xFF,
         )
         if seed32 is not None or encode:
             ok = self.send_client_packet(pkt, seed32=seed32, encode=encode)
@@ -2354,9 +2987,9 @@ class PacketRelay:
         seed32: int | None = None,
         encode: bool = False,
     ) -> bool:
-        """Injeta CZ_USE_ITEM (0x0439, 8B) no fluxo TCP C->S."""
+        """Injeta CZ_USE_ITEM (0x00A7, 8B LATAM: <HHI) no fluxo TCP C->S."""
         aid = int(target_aid if target_aid is not None else self.player_aid) & 0xFFFFFFFF
-        pkt = struct.pack("<HHI", 0x0439, int(inv_index) & 0xFFFF, aid)
+        pkt = struct.pack("<HHI", 0x00A7, int(inv_index) & 0xFFFF, aid)
         ok = self.send_client_packet(pkt, seed32=seed32, encode=encode)
         if ok:
             self._teleport_pending_until = max(self._teleport_pending_until, time.monotonic() + 2.0)
@@ -2466,6 +3099,85 @@ def _parse_hex_u32(raw: str, flag_name: str, parser: argparse.ArgumentParser) ->
     return val
 
 
+def _c2s_expected_frame_len(buf: bytes, lengths: dict[int, int]) -> int | None:
+    """Retorna o tamanho total do quadro C->S no fio, 0 se precisar de mais bytes, ou None se inválido."""
+    if len(buf) < 2:
+        return 0
+    op = struct.unpack_from("<H", buf, 0)[0]
+    base_len = lengths.get(op)
+    if base_len == -1:
+        if len(buf) < 4:
+            return 0
+        pkt_len = struct.unpack("<H", buf[2:4])[0]
+        if pkt_len < 4 or pkt_len > 4096:
+            return None
+        return pkt_len + 1
+    if base_len is not None and base_len >= 2:
+        return base_len + 1
+    return None
+
+
+def _parse_c2s_stream_segments(
+    prev_partial: bytes,
+    prev_rem: int,
+    segment: bytes,
+    lengths: dict[int, int],
+) -> tuple[list[tuple[int, bytes]], bytes, int] | None:
+    """Parseia um segmento TCP C->S com reassembly stateful de pacotes divididos/coalescidos.
+
+    Retorna ``([(chk_offset_in_segment, frame_bytes), ...], new_partial, new_rem)``
+    ou ``None`` caso encontre opcode desconhecido ou limite desalinhado (abort-safe).
+    """
+    if not segment:
+        return ([], prev_partial, prev_rem)
+    n = len(segment)
+    offset = 0
+    complete: list[tuple[int, bytes]] = []
+
+    if prev_partial:
+        if prev_rem == 0:
+            combined = prev_partial + segment
+            expected_len = _c2s_expected_frame_len(combined, lengths)
+            if expected_len is None:
+                return None
+            if expected_len == 0:
+                return ([], combined, 0)
+            take = expected_len - len(prev_partial)
+            if take <= 0:
+                return None
+            if take > n:
+                return ([], combined, take - n)
+            complete.append((take - 1, prev_partial + segment[:take]))
+            offset = take
+        else:
+            if prev_rem > n:
+                return ([], prev_partial + segment, prev_rem - n)
+            complete.append((prev_rem - 1, prev_partial + segment[:prev_rem]))
+            offset = prev_rem
+
+    new_partial = b""
+    new_rem = 0
+    while offset < n:
+        rem = n - offset
+        expected_len = _c2s_expected_frame_len(segment[offset : offset + 4], lengths)
+        if expected_len is None:
+            return None
+        if expected_len == 0:
+            new_partial = segment[offset:]
+            new_rem = 0
+            break
+
+        if offset + expected_len <= n:
+            complete.append((offset + expected_len - 1, segment[offset : offset + expected_len]))
+            offset += expected_len
+        else:
+            new_partial = segment[offset:]
+            new_rem = expected_len - rem
+            break
+
+    return (complete, new_partial, new_rem)
+
+
 def _slice_ro_frames(segment: bytes, lengths: dict[int, int], is_c2s: bool) -> list[bytes]:
     """Fatia um segmento TCP em quadros RO individuais usando PacketLenMap (+1B C->S map)."""
     if not segment:
@@ -2507,6 +3219,783 @@ def _slice_ro_frames(segment: bytes, lengths: dict[int, int], is_c2s: bool) -> l
         break
 
     return frames
+
+
+def get_process_command_line(pid: int) -> str:
+    """Extrai a linha de comando completa de um processo Windows via PEB (NtQueryInformationProcess) com fallback."""
+    if os.name == "nt" and pid > 0:
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            PROCESS_QUERY_INFORMATION = 0x0400
+            PROCESS_VM_READ = 0x0010
+            ProcessBasicInformation = 0
+            ProcessWow64Information = 26
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            ntdll = ctypes.WinDLL("ntdll", use_last_error=True)
+
+            kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            kernel32.ReadProcessMemory.argtypes = (
+                wintypes.HANDLE,
+                wintypes.LPCVOID,
+                wintypes.LPVOID,
+                ctypes.c_size_t,
+                ctypes.POINTER(ctypes.c_size_t),
+            )
+            kernel32.ReadProcessMemory.restype = wintypes.BOOL
+            ntdll.NtQueryInformationProcess.argtypes = (
+                wintypes.HANDLE,
+                ctypes.c_ulong,
+                wintypes.LPVOID,
+                ctypes.c_ulong,
+                ctypes.POINTER(ctypes.c_ulong),
+            )
+            ntdll.NtQueryInformationProcess.restype = ctypes.c_long
+
+            h_proc = kernel32.OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, False, int(pid))
+            if h_proc:
+                try:
+                    def _rpm(addr: int, size: int) -> bytes | None:
+                        buf = ctypes.create_string_buffer(size)
+                        read_sz = ctypes.c_size_t(0)
+                        ok = kernel32.ReadProcessMemory(h_proc, ctypes.c_void_p(addr), buf, size, ctypes.byref(read_sz))
+                        if not ok or read_sz.value < size:
+                            return None
+                        return buf.raw[:read_sz.value]
+
+                    wow64_peb = ctypes.c_ulonglong(0)
+                    ret_len = ctypes.c_ulong(0)
+                    st_wow = ntdll.NtQueryInformationProcess(
+                        h_proc, ProcessWow64Information, ctypes.byref(wow64_peb), ctypes.sizeof(wow64_peb), ctypes.byref(ret_len)
+                    )
+                    if st_wow == 0 and wow64_peb.value != 0:
+                        # Processo 32-bit (WOW64): PEB32+0x10 -> ProcessParameters32; +0x40 -> UNICODE_STRING32 CommandLine
+                        peb_raw = _rpm(wow64_peb.value + 0x10, 4)
+                        if peb_raw:
+                            proc_params = struct.unpack_from("<I", peb_raw, 0)[0]
+                            if proc_params:
+                                ustr = _rpm(proc_params + 0x40, 8)
+                                if ustr:
+                                    length, _max_len, buf_ptr = struct.unpack_from("<HHI", ustr, 0)
+                                    if 0 < length <= 32768 and buf_ptr:
+                                        cmd_bytes = _rpm(buf_ptr, length)
+                                        if cmd_bytes:
+                                            return cmd_bytes.decode("utf-16-le", errors="replace").rstrip("\x00")
+                    else:
+                        # Processo 64-bit nativo: PBI[8:16] -> PEB64; PEB64+0x20 -> ProcessParameters64; +0x70 -> UNICODE_STRING64
+                        pbi = ctypes.create_string_buffer(48)
+                        st_basic = ntdll.NtQueryInformationProcess(
+                            h_proc, ProcessBasicInformation, pbi, ctypes.sizeof(pbi), ctypes.byref(ret_len)
+                        )
+                        if st_basic == 0:
+                            peb_addr = struct.unpack_from("<Q", pbi.raw, 8)[0]
+                            if peb_addr:
+                                peb_raw = _rpm(peb_addr + 0x20, 8)
+                                if peb_raw:
+                                    proc_params = struct.unpack_from("<Q", peb_raw, 0)[0]
+                                    if proc_params:
+                                        ustr = _rpm(proc_params + 0x70, 16)
+                                        if ustr:
+                                            length, _max_len, buf_ptr = struct.unpack_from("<HH4xQ", ustr, 0)
+                                            if 0 < length <= 32768 and buf_ptr:
+                                                cmd_bytes = _rpm(buf_ptr, length)
+                                                if cmd_bytes:
+                                                    return cmd_bytes.decode("utf-16-le", errors="replace").rstrip("\x00")
+                finally:
+                    kernel32.CloseHandle(h_proc)
+        except Exception:
+            pass
+
+    try:
+        import psutil
+        from subprocess import list2cmdline
+
+        cmdline_list = psutil.Process(int(pid)).cmdline()
+        if cmdline_list:
+            return list2cmdline(cmdline_list)
+    except Exception:
+        pass
+
+    if os.name == "nt" and pid > 0:
+        try:
+            import subprocess
+
+            out = subprocess.check_output(
+                ["wmic", "process", "where", f"processid={int(pid)}", "get", "CommandLine", "/value"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=3.0,
+            )
+            for line in out.splitlines():
+                if line.startswith("CommandLine="):
+                    val = line.split("=", 1)[1].strip()
+                    if val:
+                        return val
+        except Exception:
+            pass
+    return ""
+
+
+def get_pid_tcp_ports(pid: int) -> dict[int, tuple[str, int]]:
+    """Retorna {local_port: (remote_ip, remote_port)} de sockets TCP IPv4 do PID via GetExtendedTcpTable."""
+    ports: dict[int, tuple[str, int]] = {}
+    if os.name == "nt" and pid > 0:
+        try:
+            import ctypes
+            from ctypes import wintypes
+            import socket
+
+            AF_INET = 2
+            TCP_TABLE_OWNER_PID_ALL = 5
+            ERROR_INSUFFICIENT_BUFFER = 122
+
+            iphlpapi = ctypes.WinDLL("iphlpapi", use_last_error=True)
+            iphlpapi.GetExtendedTcpTable.argtypes = (
+                wintypes.LPVOID,
+                ctypes.POINTER(wintypes.DWORD),
+                wintypes.BOOL,
+                wintypes.ULONG,
+                ctypes.c_int,
+                wintypes.ULONG,
+            )
+            iphlpapi.GetExtendedTcpTable.restype = wintypes.DWORD
+
+            size = wintypes.DWORD(0)
+            res = iphlpapi.GetExtendedTcpTable(None, ctypes.byref(size), False, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0)
+            if res == ERROR_INSUFFICIENT_BUFFER and size.value >= 4:
+                buf = ctypes.create_string_buffer(size.value)
+                res = iphlpapi.GetExtendedTcpTable(buf, ctypes.byref(size), False, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0)
+                if res == 0:
+                    raw = buf.raw[: size.value]
+                    num_entries = struct.unpack_from("<I", raw, 0)[0]
+                    row_size = 24  # 6 x DWORD (dwState, dwLocalAddr, dwLocalPort, dwRemoteAddr, dwRemotePort, dwOwningPid)
+                    max_entries = min(num_entries, (len(raw) - 4) // row_size)
+                    for idx in range(max_entries):
+                        off = 4 + idx * row_size
+                        _state, _laddr, lport_raw, raddr_raw, rport_raw, owner_pid = struct.unpack_from("<6I", raw, off)
+                        if owner_pid != pid:
+                            continue
+                        local_port = socket.ntohs(lport_raw & 0xFFFF)
+                        if local_port <= 0:
+                            continue
+                        remote_port = socket.ntohs(rport_raw & 0xFFFF)
+                        remote_ip = socket.inet_ntoa(struct.pack("<I", raddr_raw))
+                        ports[local_port] = (remote_ip, remote_port)
+                    return ports
+        except Exception:
+            pass
+
+    try:
+        import psutil
+
+        proc = psutil.Process(int(pid))
+        conns = proc.net_connections(kind="tcp") if hasattr(proc, "net_connections") else proc.connections(kind="tcp")
+        for c in conns:
+            if c.laddr:
+                lport = int(c.laddr.port)
+                r_ip = str(c.raddr.ip) if c.raddr else "0.0.0.0"
+                r_port = int(c.raddr.port) if c.raddr else 0
+                ports[lport] = (r_ip, r_port)
+    except Exception:
+        pass
+    return ports
+
+
+_DEBUG_EXPLICIT_PACKETS: dict[tuple[int, str], tuple[int, str]] = {
+    # Login Server
+    (0x0064, "C->S"): (55, "CA_LOGIN"),
+    (0x0AC4, "S->C"): (-1, "AC_ACCEPT_LOGIN"),
+    (0x0069, "S->C"): (-1, "AC_ACCEPT_LOGIN"),
+    (0x006A, "S->C"): (23, "AC_REFUSE_LOGIN"),
+    (0x083E, "S->C"): (26, "AC_REFUSE_LOGIN"),
+    # Char Server & 4-Digit PIN
+    (0x0065, "C->S"): (17, "CH_ENTER"),
+    (0x082D, "S->C"): (-1, "HC_ACCEPT_ENTER_NEO_UNION_HEADER"),
+    (0x09A0, "S->C"): (6, "HC_CHARLIST_NOTIFY"),
+    (0x0B6F, "S->C"): (-1, "HC_ACCEPT_ENTER"),
+    (0x099D, "S->C"): (-1, "HC_ACCEPT_ENTER"),
+    (0x08B9, "S->C"): (12, "HC_SECOND_PASSWD_LOGIN"),
+    (0x08B8, "C->S"): (10, "CH_SECOND_PASSWD_ACK"),
+    (0x020B, "S->C"): (-1, "HC_SECOND_PASSWD_REQ"),
+    (0x08BB, "S->C"): (8, "HC_SECOND_PASSWD_REQ"),
+    (0x0066, "C->S"): (3, "CH_SELECT_CHAR"),
+    (0x0071, "S->C"): (28, "HC_NOTIFY_ZONESVR"),
+    (0x0AC5, "S->C"): (156, "HC_NOTIFY_ZONESVR"),
+    # Map Server
+    (0x0436, "C->S"): (23, "CZ_ENTER2"),
+    (0x0072, "C->S"): (19, "CZ_ENTER"),
+    (0x02EB, "S->C"): (13, "ZC_ACCEPT_ENTER2"),
+    (0x0A18, "S->C"): (14, "ZC_ACCEPT_ENTER3"),
+    (0x09CF, "S->C"): (-1, "ZC_GAMEGUARD_REQ"),
+    (0x09D0, "C->S"): (-1, "CZ_GAMEGUARD_RES"),
+    (0x0AC7, "S->C"): (156, "ZC_NPCACK_SERVERMOVE"),
+}
+
+_DEBUG_STAGE_BY_OPCODE: dict[int, str] = {
+    0x0064: "LOGIN",
+    0x0AC4: "LOGIN",
+    0x0069: "LOGIN",
+    0x006A: "LOGIN",
+    0x083E: "LOGIN",
+    0x0065: "CHAR",
+    0x082D: "CHAR",
+    0x09A0: "CHAR",
+    0x0B6F: "CHAR",
+    0x099D: "CHAR",
+    0x08B9: "CHAR",
+    0x08B8: "CHAR",
+    0x020B: "CHAR",
+    0x08BB: "CHAR",
+    0x0066: "CHAR",
+    0x0071: "CHAR",
+    0x0AC5: "CHAR",
+    0x0436: "MAP",
+    0x0072: "MAP",
+    0x02EB: "MAP",
+    0x0A18: "MAP",
+    0x09CF: "MAP",
+    0x09D0: "MAP",
+    0x0AC7: "MAP",
+}
+
+
+def _load_debug_packet_catalog() -> tuple[dict[int, int], dict[int, int], dict[tuple[int, str], str]]:
+    """Carrega comprimentos e nomes de pacotes C->S e S->C do catálogo LATAM + definições explícitas Login/Char/Map."""
+    c2s_lengths: dict[int, int] = {}
+    s2c_lengths: dict[int, int] = {}
+    names: dict[tuple[int, str], str] = {}
+
+    try:
+        from rathena_feed import DEFAULT_LENGTHS, packet_lengths
+
+        base_lengths = packet_lengths(DEFAULT_LENGTHS)
+        for op, sz in base_lengths.items():
+            c2s_lengths[int(op)] = int(sz)
+            s2c_lengths[int(op)] = int(sz)
+    except Exception:
+        pass
+
+    cat_candidates = [
+        Path(__file__).resolve().parent / "docs" / "latam_packets_catalog.csv",
+        Path(os.path.dirname(sys.executable)) / "docs" / "latam_packets_catalog.csv",
+    ]
+    for cat_path in cat_candidates:
+        if not cat_path.is_file():
+            continue
+        try:
+            import csv as _csv
+
+            with cat_path.open("r", encoding="utf-8", newline="") as fp:
+                for row in _csv.DictReader(fp):
+                    op_str = str(row.get("opcode_hex", "")).strip()
+                    sz_str = str(row.get("tamanho_latam", "")).strip()
+                    direction = str(row.get("direcao", "")).strip()
+                    sym = str(row.get("nome_simbolico", "")).strip()
+                    if not op_str or not sz_str:
+                        continue
+                    op = int(op_str, 16)
+                    sz = int(sz_str)
+                    if direction == "C->S":
+                        c2s_lengths[op] = sz
+                        if sym:
+                            names[(op, "C->S")] = sym
+                    elif direction == "S->C":
+                        s2c_lengths[op] = sz
+                        if sym:
+                            names[(op, "S->C")] = sym
+            break
+        except Exception:
+            pass
+
+    for (op, direction), (sz, sym) in _DEBUG_EXPLICIT_PACKETS.items():
+        if direction == "C->S":
+            c2s_lengths[op] = sz
+        else:
+            s2c_lengths[op] = sz
+        names[(op, direction)] = sym
+
+    return c2s_lengths, s2c_lengths, names
+
+
+def _seq_diff(a: int, b: int) -> int:
+    """Diferença modular assinada de números de sequência TCP de 32 bits (a - b)."""
+    d = (int(a) - int(b)) & 0xFFFFFFFF
+    return d - 0x100000000 if d >= 0x80000000 else d
+
+
+@dataclass
+class _TcpFlowStream:
+    """Buffer de reassembly direcional ordenado por número de sequência TCP."""
+
+    next_seq: int | None = None
+    ooo: dict[int, bytes] = field(default_factory=dict)
+    buf: bytearray = field(default_factory=bytearray)
+
+    def push(self, seq: int, payload: bytes, *, is_syn: bool = False) -> None:
+        seq &= 0xFFFFFFFF
+        if is_syn:
+            syn_next = (seq + 1) & 0xFFFFFFFF
+            if self.next_seq is None:
+                self.next_seq = syn_next
+            if not payload:
+                return
+            seq = syn_next
+
+        if not payload:
+            return
+
+        if self.next_seq is None:
+            self.next_seq = seq
+
+        delta = _seq_diff(seq, self.next_seq)
+        if delta == 0:
+            self.buf.extend(payload)
+            self.next_seq = (self.next_seq + len(payload)) & 0xFFFFFFFF
+        elif delta < 0:
+            overlap = -delta
+            if overlap < len(payload):
+                self.buf.extend(payload[overlap:])
+                self.next_seq = (self.next_seq + len(payload) - overlap) & 0xFFFFFFFF
+        else:
+            existing = self.ooo.get(seq)
+            if existing is None or len(payload) > len(existing):
+                self.ooo[seq] = payload
+
+        # Drena segmentos fora de ordem que já estejam contíguos
+        while self.ooo:
+            ready_seqs = [s for s in self.ooo if _seq_diff(s, self.next_seq) <= 0]
+            if not ready_seqs:
+                break
+            ready_seqs.sort(key=lambda s: _seq_diff(s, self.next_seq))
+            for s in ready_seqs:
+                seg = self.ooo.pop(s)
+                d = _seq_diff(s, self.next_seq)
+                if d <= 0:
+                    trim = -d
+                    if trim < len(seg):
+                        self.buf.extend(seg[trim:])
+                        self.next_seq = (self.next_seq + len(seg) - trim) & 0xFFFFFFFF
+
+        # Proteção contra perda permanente de segmento para não travar o stream indefinidamente
+        if len(self.ooo) > 64:
+            earliest = min(self.ooo, key=lambda s: _seq_diff(s, self.next_seq))
+            if _seq_diff(earliest, self.next_seq) > 65536:
+                self.next_seq = earliest
+                seg = self.ooo.pop(earliest)
+                self.buf.extend(seg)
+                self.next_seq = (self.next_seq + len(seg)) & 0xFFFFFFFF
+
+
+def _decode_cstr(raw: bytes) -> str:
+    return raw.split(b"\x00", 1)[0].decode("latin-1", errors="replace").strip()
+
+
+def _parse_debug_frame(
+    opcode: int,
+    direction: str,
+    frame: bytes,
+) -> tuple[dict, list[tuple[str, int]], list[tuple[str, int]]]:
+    """Decodifica campos-chave dos pacotes de Login, Char (incluindo PIN) e Map."""
+    import socket
+
+    parsed: dict = {}
+    char_endpoints: list[tuple[str, int]] = []
+    map_endpoints: list[tuple[str, int]] = []
+
+    if opcode == 0x0064 and direction == "C->S" and len(frame) >= 55:
+        ver = struct.unpack_from("<I", frame, 2)[0]
+        user = _decode_cstr(frame[6:30])
+        clienttype = frame[54]
+        parsed = {"version": ver, "username": user, "clienttype": clienttype}
+    elif opcode in (0x0AC4, 0x0069) and direction == "S->C" and len(frame) >= 47:
+        login_id1, account_id, login_id2 = struct.unpack_from("<3I", frame, 4)
+        last_ip = socket.inet_ntoa(frame[16:20])
+        last_login = _decode_cstr(frame[20:46])
+        sex = frame[46]
+        parsed = {
+            "login_id1": f"0x{login_id1:08X}",
+            "account_id": account_id,
+            "login_id2": f"0x{login_id2:08X}",
+            "last_ip": last_ip,
+            "last_login": last_login,
+            "sex": sex,
+        }
+        servers_off = 47
+        entry_sz = 32
+        if opcode == 0x0AC4 and len(frame) >= 64:
+            parsed["web_auth_token_hex"] = frame[47:64].hex()
+            if (len(frame) - 64) % 160 == 0:
+                servers_off = 64
+                entry_sz = 160
+            elif (len(frame) - 64) % 32 == 0:
+                servers_off = 64
+                entry_sz = 32
+        servers = []
+        pos = servers_off
+        while pos + 32 <= len(frame):
+            ip_str = socket.inet_ntoa(frame[pos : pos + 4])
+            port = struct.unpack_from("<H", frame, pos + 4)[0]
+            srv_name = _decode_cstr(frame[pos + 6 : pos + 26])
+            users, state, is_new = struct.unpack_from("<3H", frame, pos + 26)
+            servers.append(
+                {"ip": ip_str, "port": port, "name": srv_name, "users": users, "state": state, "new": is_new}
+            )
+            if port > 0:
+                char_endpoints.append((ip_str, port))
+            pos += entry_sz
+        parsed["char_servers"] = servers
+    elif opcode == 0x006A and direction == "S->C" and len(frame) >= 23:
+        parsed = {"error_code": frame[2], "block_date": _decode_cstr(frame[3:23])}
+    elif opcode == 0x083E and direction == "S->C" and len(frame) >= 26:
+        err = struct.unpack_from("<I", frame, 2)[0]
+        parsed = {"error_code": err, "block_date": _decode_cstr(frame[6:26])}
+    elif opcode == 0x0065 and direction == "C->S" and len(frame) >= 17:
+        acc_id, lid1, lid2 = struct.unpack_from("<3I", frame, 2)
+        ctype = struct.unpack_from("<H", frame, 14)[0]
+        sex = frame[16]
+        parsed = {
+            "account_id": acc_id,
+            "login_id1": f"0x{lid1:08X}",
+            "login_id2": f"0x{lid2:08X}",
+            "client_type": ctype,
+            "sex": sex,
+        }
+    elif opcode == 0x082D and direction == "S->C" and len(frame) >= 9:
+        parsed = {
+            "total_slot": frame[4],
+            "premium_start": frame[5],
+            "premium_end": frame[6],
+            "extension_start": frame[7],
+            "extension_end": frame[8],
+        }
+    elif opcode == 0x09A0 and direction == "S->C" and len(frame) >= 6:
+        parsed = {"pages": struct.unpack_from("<I", frame, 2)[0]}
+    elif opcode == 0x08B9 and direction == "S->C" and len(frame) >= 12:
+        seed, acc_id, state = struct.unpack_from("<IIH", frame, 2)
+        parsed = {
+            "seed": f"0x{seed:08X}",
+            "seed_int": seed,
+            "account_id": acc_id,
+            "state": state,
+            "raw_hex": frame.hex(),
+        }
+    elif opcode == 0x08B8 and direction == "C->S" and len(frame) >= 10:
+        acc_id = struct.unpack_from("<I", frame, 2)[0]
+        pin_payload = frame[6:10]
+        parsed = {
+            "account_id": acc_id,
+            "payload_len": len(frame),
+            "pin_payload_hex": pin_payload.hex(),
+            "raw_hex": frame.hex(),
+        }
+    elif opcode == 0x08BB and direction == "S->C" and len(frame) >= 8:
+        acc_id, state = struct.unpack_from("<IH", frame, 2)
+        parsed = {"account_id": acc_id, "state": state}
+    elif opcode == 0x0066 and direction == "C->S" and len(frame) >= 3:
+        parsed = {"slot": frame[2]}
+    elif opcode in (0x0071, 0x0AC5) and direction == "S->C" and len(frame) >= 28:
+        char_id = struct.unpack_from("<I", frame, 2)[0]
+        map_name = _decode_cstr(frame[6:22])
+        ip_str = socket.inet_ntoa(frame[22:26])
+        port = struct.unpack_from("<H", frame, 26)[0]
+        parsed = {"char_id": char_id, "map_name": map_name, "ip": ip_str, "port": port}
+        if opcode == 0x0AC5 and len(frame) >= 156:
+            parsed["domain"] = _decode_cstr(frame[28:156])
+        if port > 0:
+            map_endpoints.append((ip_str, port))
+    elif opcode in (0x0436, 0x0072) and direction == "C->S" and len(frame) >= 19:
+        acc_id, char_id, auth_code, client_time = struct.unpack_from("<4I", frame, 2)
+        sex = frame[18]
+        parsed = {
+            "account_id": acc_id,
+            "char_id": char_id,
+            "auth_code": f"0x{auth_code:08X}",
+            "client_time": client_time,
+            "sex": sex,
+        }
+    elif opcode in (0x02EB, 0x0A18) and direction == "S->C" and len(frame) >= 13:
+        tick = struct.unpack_from("<I", frame, 2)[0]
+        x, y, d = unpack_ro_coords(frame[6:9])
+        x_size, y_size = frame[9], frame[10]
+        parsed = {"tick": tick, "x": x, "y": y, "dir": d, "x_size": x_size, "y_size": y_size}
+    elif opcode in (0x09CF, 0x09D0) and len(frame) >= 4:
+        parsed = {"payload_len": len(frame)}
+    elif opcode == 0x0AC7 and direction == "S->C" and len(frame) >= 28:
+        map_name = _decode_cstr(frame[2:18])
+        x, y = struct.unpack_from("<HH", frame, 18)
+        ip_str = socket.inet_ntoa(frame[22:26])
+        port = struct.unpack_from("<H", frame, 26)[0]
+        parsed = {"map_name": map_name, "x": x, "y": y, "ip": ip_str, "port": port}
+        if len(frame) >= 156:
+            parsed["domain"] = _decode_cstr(frame[28:156])
+        if port > 0:
+            map_endpoints.append((ip_str, port))
+
+    return parsed, char_endpoints, map_endpoints
+
+
+class DebugPacketSniffer:
+    """Sniffer TCP 100% passivo (pydivert.Flag.SNIFF) multi-porta para captura de Login, Char, PIN e Map."""
+
+    def __init__(
+        self,
+        target_pid: int,
+        *,
+        log_dir: Path | str = "logs",
+        cmdline: str = "",
+        exe_path: str = "",
+        stop_event: threading.Event | None = None,
+    ) -> None:
+        self.target_pid = int(target_pid)
+        self.log_dir = Path(log_dir)
+        self.cmdline = str(cmdline or "")
+        self.exe_path = str(exe_path or "")
+        self.stop_event = stop_event or threading.Event()
+
+        self._c2s_lengths, self._s2c_lengths, self._pkt_names = _load_debug_packet_catalog()
+        self._flows: dict[tuple[tuple[int, str, int], str], _TcpFlowStream] = {}
+        self._flow_stages: dict[tuple[int, str, int], str] = {}
+        self._char_endpoints: set[tuple[str, int]] = set()
+        self._map_endpoints: set[tuple[str, int]] = set()
+        self._known_ports: dict[int, tuple[str, int]] = {}
+        self._last_table_refresh = 0.0
+        self._divert = None
+        self._io_lock = threading.Lock()
+
+        ts_tag = time.strftime("%Y%m%d_%H%M%S")
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        self.log_path = self.log_dir / f"login_debug_{ts_tag}.log"
+        self.jsonl_path = self.log_dir / f"login_debug_{ts_tag}.jsonl"
+        self._log_fp = self.log_path.open("w", encoding="utf-8")
+        self._jsonl_fp = self.jsonl_path.open("w", encoding="utf-8")
+
+        self._write_startup_banner()
+
+    def _write_startup_banner(self) -> None:
+        ts_now = round(time.time(), 6)
+        ts_str = time.strftime("%Y-%m-%d %H:%M:%S")
+        startup_rec = {
+            "ts": ts_now,
+            "stage": "PROCESS",
+            "dir": "LOCAL",
+            "local_port": 0,
+            "remote_addr": "",
+            "opcode": "0x0000",
+            "name": "RAGEXE_STARTUP",
+            "len": 0,
+            "hex": "",
+            "parsed": {
+                "pid": self.target_pid,
+                "exe": self.exe_path,
+                "cmdline": self.cmdline,
+            },
+        }
+        with self._io_lock:
+            self._log_fp.write(
+                f"[{ts_str}] [PROCESS] Ragexe.exe PID={self.target_pid} exe={self.exe_path!r} cmdline={self.cmdline!r}\n"
+            )
+            self._log_fp.flush()
+            self._jsonl_fp.write(json.dumps(startup_rec, ensure_ascii=False) + "\n")
+            self._jsonl_fp.flush()
+
+    def _infer_stage(self, flow_id: tuple[int, str, int], opcode: int | None = None) -> str:
+        _lport, r_ip, r_port = flow_id
+        if opcode is not None and opcode in _DEBUG_STAGE_BY_OPCODE:
+            st = _DEBUG_STAGE_BY_OPCODE[opcode]
+            self._flow_stages[flow_id] = st
+            return st
+        cached = self._flow_stages.get(flow_id)
+        if cached:
+            return cached
+        if (r_ip, r_port) in self._char_endpoints or r_port == 6121:
+            self._flow_stages[flow_id] = "CHAR"
+            return "CHAR"
+        if (r_ip, r_port) in self._map_endpoints or (22000 <= r_port <= 22199) or r_port == 5121:
+            self._flow_stages[flow_id] = "MAP"
+            return "MAP"
+        if r_port == 6900:
+            self._flow_stages[flow_id] = "LOGIN"
+            return "LOGIN"
+        return "UNKNOWN"
+
+    def _emit_frame(
+        self,
+        flow_id: tuple[int, str, int],
+        direction: str,
+        stage: str,
+        opcode: int,
+        name: str,
+        frame: bytes,
+        parsed: dict,
+    ) -> None:
+        local_port, r_ip, r_port = flow_id
+        remote_addr = f"{r_ip}:{r_port}"
+        op_hex = f"0x{opcode:04X}"
+        raw_hex = frame.hex()
+        ts_now = round(time.time(), 6)
+        ts_str = time.strftime("%H:%M:%S") + f".{int((ts_now % 1) * 1000):03d}"
+
+        rec = {
+            "ts": ts_now,
+            "stage": stage,
+            "dir": direction,
+            "local_port": local_port,
+            "remote_addr": remote_addr,
+            "opcode": op_hex,
+            "name": name,
+            "len": len(frame),
+            "hex": raw_hex,
+            "parsed": parsed,
+        }
+        parsed_txt = f" | {json.dumps(parsed, ensure_ascii=False)}" if parsed else ""
+        log_line = (
+            f"[{ts_str}] [{stage}] {direction} {local_port}<->{remote_addr} "
+            f"{op_hex} {name} ({len(frame)}B){parsed_txt} | hex={raw_hex}\n"
+        )
+        with self._io_lock:
+            self._log_fp.write(log_line)
+            self._log_fp.flush()
+            self._jsonl_fp.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            self._jsonl_fp.flush()
+
+        # Progresso conciso no stdout destacando handshakes críticos
+        is_highlight = opcode in _DEBUG_EXPLICIT_PACKETS or name == "UNKNOWN_OPCODE"
+        if is_highlight:
+            print(
+                f"[Debug:{stage}] {direction} {local_port}<->{remote_addr} {op_hex} {name} ({len(frame)}B){parsed_txt}",
+                flush=True,
+            )
+
+    def _drain_stream(self, flow_id: tuple[int, str, int], direction: str, stream: _TcpFlowStream) -> None:
+        lengths = self._c2s_lengths if direction == "C->S" else self._s2c_lengths
+        buf = stream.buf
+        while len(buf) >= 2:
+            opcode = struct.unpack_from("<H", buf, 0)[0]
+            stage = self._infer_stage(flow_id, opcode=opcode)
+            trailer = 1 if (direction == "C->S" and stage == "MAP") else 0
+            base_len = lengths.get(opcode)
+
+            if base_len == -1:
+                if len(buf) < 4:
+                    break
+                var_len = struct.unpack_from("<H", buf, 2)[0]
+                expected_len = var_len + trailer
+                if var_len < 4 or var_len > 32768:
+                    raw_chunk = bytes(buf)
+                    buf.clear()
+                    self._emit_frame(
+                        flow_id,
+                        direction,
+                        stage,
+                        opcode,
+                        "UNKNOWN_OR_INVALID_VARLEN",
+                        raw_chunk,
+                        {"invalid_var_len": var_len},
+                    )
+                    break
+                if len(buf) < expected_len:
+                    break
+                frame = bytes(buf[:expected_len])
+                del buf[:expected_len]
+            elif base_len is not None and base_len >= 2:
+                expected_len = base_len + trailer
+                if len(buf) < expected_len:
+                    break
+                frame = bytes(buf[:expected_len])
+                del buf[:expected_len]
+            else:
+                raw_chunk = bytes(buf)
+                buf.clear()
+                name = self._pkt_names.get((opcode, direction), "UNKNOWN_OPCODE")
+                self._emit_frame(flow_id, direction, stage, opcode, name, raw_chunk, {"unframed": True})
+                break
+
+            name = self._pkt_names.get((opcode, direction), f"OP_{opcode:04X}")
+            parsed, char_eps, map_eps = _parse_debug_frame(opcode, direction, frame)
+            for ep in char_eps:
+                self._char_endpoints.add(ep)
+            for ep in map_eps:
+                self._map_endpoints.add(ep)
+            self._emit_frame(flow_id, direction, stage, opcode, name, frame, parsed)
+
+    def _refresh_ports(self, *, force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and (now - self._last_table_refresh) < 0.05:
+            return
+        self._last_table_refresh = now
+        self._known_ports = get_pid_tcp_ports(self.target_pid)
+
+    def run(self) -> None:
+        if pydivert is None:
+            raise RuntimeError("pydivert nao disponivel; instale pydivert para usar --debug.")
+        self._refresh_ports(force=True)
+        print(
+            f"[Debug] Sniffer passivo WinDivert (Flag.SNIFF) iniciado para Ragexe.exe PID={self.target_pid}.\n"
+            f"[Debug] Logs: {self.log_path} | {self.jsonl_path}",
+            flush=True,
+        )
+        try:
+            with pydivert.WinDivert("tcp and ip", flags=pydivert.Flag.SNIFF) as w:
+                self._divert = w
+                for pkt in w:
+                    if self.stop_event.is_set():
+                        break
+                    tcp = pkt.tcp
+                    if tcp is None:
+                        continue
+                    is_outbound = bool(pkt.is_outbound)
+                    direction = "C->S" if is_outbound else "S->C"
+                    local_port = int(tcp.src_port if is_outbound else tcp.dst_port)
+                    remote_ip = str(pkt.dst_addr if is_outbound else pkt.src_addr)
+                    remote_port = int(tcp.dst_port if is_outbound else tcp.src_port)
+                    is_syn = bool(tcp.syn)
+
+                    self._refresh_ports(force=is_syn and local_port not in self._known_ports)
+                    if local_port not in self._known_ports:
+                        continue
+
+                    flow_id = (local_port, remote_ip, remote_port)
+                    key = (flow_id, direction)
+                    stream = self._flows.get(key)
+                    if stream is None:
+                        stream = _TcpFlowStream()
+                        self._flows[key] = stream
+                        stage = self._infer_stage(flow_id)
+                        print(
+                            f"[Debug] Novo fluxo TCP [{stage}] {local_port} <-> {remote_ip}:{remote_port}",
+                            flush=True,
+                        )
+
+                    payload = bytes(pkt.payload or b"")
+                    stream.push(int(tcp.seq_num), payload, is_syn=is_syn)
+                    if stream.buf:
+                        self._drain_stream(flow_id, direction, stream)
+        finally:
+            self._divert = None
+            self.close()
+
+    def stop(self) -> None:
+        self.stop_event.set()
+        div = self._divert
+        if div is not None:
+            try:
+                div.close()
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        with self._io_lock:
+            for fp in (self._log_fp, self._jsonl_fp):
+                try:
+                    fp.flush()
+                    fp.close()
+                except Exception:
+                    pass
 
 
 def _run_sniff_c2s(args: argparse.Namespace) -> None:

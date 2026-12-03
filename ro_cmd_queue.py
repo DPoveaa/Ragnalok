@@ -64,6 +64,19 @@ def pack_ro_coords(x: int, y: int, direction: int = 0) -> bytes:
     return bytes((b0, b1, b2))
 
 
+def unpack_ro_coords(raw: bytes) -> tuple[int, int, int]:
+    """Desempacota coordenadas (x, y, direction) do formato compacto de 3 bytes do cliente RO."""
+    b0, b1, b2 = raw[0], raw[1], raw[2]
+    x = (b0 << 2) | (b1 >> 6)
+    y = ((b1 & 0x3F) << 4) | (b2 >> 4)
+    d = b2 & 0x0F
+    return (x, y, d)
+
+
+assert unpack_ro_coords(pack_ro_coords(87, 130, 0)) == (87, 130, 0)
+assert unpack_ro_coords(pack_ro_coords(276, 371, 0)) == (276, 371, 0)
+
+
 class RagnarokPacketCodec:
     """Codec de pacotes com ofuscacao LCG 32-bit (0x004075A0 / 0x004FD4C0) e serializadores binarios."""
 

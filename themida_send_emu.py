@@ -118,7 +118,7 @@ WOW64_ADDR_MIN = 0x77000000
 RAGEXE_IMAGE_BASE = 0x00400000
 
 PAGE_SIZE = 0x1000
-DEFAULT_TIMEOUT_US = 250_000
+DEFAULT_TIMEOUT_US = 500_000
 DEFAULT_MAX_INSNS = 2_000_000
 CALIBRATION_LOCK = threading.RLock()
 
@@ -203,6 +203,106 @@ class _MEMORY_BASIC_INFORMATION(ctypes.Structure):
     ]
 
 
+def enable_se_debug_privilege() -> bool:
+    """Habilita SeDebugPrivilege no token do processo atual (best-effort)."""
+    try:
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        TOKEN_ADJUST_PRIVILEGES = 0x0020
+        TOKEN_QUERY = 0x0008
+        SE_PRIVILEGE_ENABLED = 0x00000002
+
+        class LUID(ctypes.Structure):
+            _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+        class LUID_AND_ATTRIBUTES(ctypes.Structure):
+            _fields_ = [("Luid", LUID), ("Attributes", wintypes.DWORD)]
+
+        class TOKEN_PRIVILEGES(ctypes.Structure):
+            _fields_ = [("PrivilegeCount", wintypes.DWORD), ("Privileges", LUID_AND_ATTRIBUTES * 1)]
+
+        k32.GetCurrentProcess.argtypes = []
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+        advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+        advapi32.OpenProcessToken.restype = wintypes.BOOL
+        advapi32.LookupPrivilegeValueW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.POINTER(LUID)]
+        advapi32.LookupPrivilegeValueW.restype = wintypes.BOOL
+        advapi32.AdjustTokenPrivileges.argtypes = [
+            wintypes.HANDLE, wintypes.BOOL, ctypes.POINTER(TOKEN_PRIVILEGES),
+            wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p,
+        ]
+        advapi32.AdjustTokenPrivileges.restype = wintypes.BOOL
+
+        tok = wintypes.HANDLE()
+        if not advapi32.OpenProcessToken(k32.GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, ctypes.byref(tok)):
+            return False
+        try:
+            luid = LUID()
+            if not advapi32.LookupPrivilegeValueW(None, "SeDebugPrivilege", ctypes.byref(luid)):
+                return False
+            tp = TOKEN_PRIVILEGES()
+            tp.PrivilegeCount = 1
+            tp.Privileges[0].Luid = luid
+            tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED
+            advapi32.AdjustTokenPrivileges(tok, False, ctypes.byref(tp), 0, None, None)
+            return ctypes.get_last_error() == 0
+        finally:
+            k32.CloseHandle(tok)
+    except Exception:
+        return False
+
+
+class _PeSectionFallback:
+    """Mapeia secoes (.text/.rdata/.data) do Ragexe.exe em disco rebased para live_base."""
+
+    def __init__(self, exe_path: Path, live_base: int) -> None:
+        self.exe_path = Path(exe_path)
+        self.live_base = int(live_base) & 0xFFFFFFFF
+        self._sections: list[tuple[int, int, bytes]] = []
+        self._load()
+
+    def _load(self) -> None:
+        raw = self.exe_path.read_bytes()
+        if len(raw) < 0x100 or raw[:2] != b"MZ":
+            raise ThemidaEmuError(f"PE invalido: {self.exe_path}")
+        e_lfanew = struct.unpack_from("<I", raw, 0x3C)[0]
+        if raw[e_lfanew : e_lfanew + 4] != b"PE\x00\x00":
+            raise ThemidaEmuError(f"Cabecalho PE ausente: {self.exe_path}")
+        num_sec = struct.unpack_from("<H", raw, e_lfanew + 6)[0]
+        opt_sz = struct.unpack_from("<H", raw, e_lfanew + 20)[0]
+        sec_off = e_lfanew + 24 + opt_sz
+        for i in range(num_sec):
+            off = sec_off + i * 40
+            if off + 40 > len(raw):
+                break
+            vsize, rva, raw_sz, raw_ptr = struct.unpack_from("<IIII", raw, off + 8)
+            span = max(vsize, raw_sz)
+            if span <= 0:
+                continue
+            sec_bytes = raw[raw_ptr : raw_ptr + raw_sz] if raw_ptr and raw_sz else b""
+            if len(sec_bytes) < span:
+                sec_bytes = sec_bytes + b"\x00" * (span - len(sec_bytes))
+            start_va = (self.live_base + rva) & 0xFFFFFFFF
+            self._sections.append((start_va, start_va + span, sec_bytes))
+
+    def read_page(self, page_va: int) -> bytes | None:
+        page_va &= 0xFFFFFFFF
+        page_end = page_va + PAGE_SIZE
+        out = bytearray(PAGE_SIZE)
+        hit = False
+        for sec_start, sec_end, sec_bytes in self._sections:
+            ov_start = max(page_va, sec_start)
+            ov_end = min(page_end, sec_end)
+            if ov_start < ov_end:
+                hit = True
+                dst_off = ov_start - page_va
+                src_off = ov_start - sec_start
+                out[dst_off : dst_off + (ov_end - ov_start)] = sec_bytes[src_off : src_off + (ov_end - ov_start)]
+        return bytes(out) if hit else None
+
+
 class _Win32ProcessReader:
     """Leitor user-mode somente-leitura via OpenProcess + ReadProcessMemory."""
 
@@ -216,6 +316,8 @@ class _Win32ProcessReader:
         self.process_name = process_name.lower()
         self._handle = None
         self.pid: int | None = int(pid) if pid else None
+        self.base_va: int = RAGEXE_IMAGE_BASE
+        self.exe_path: str | None = None
         self._k32 = ctypes.WinDLL("kernel32", use_last_error=True)
         self._k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         self._k32.OpenProcess.restype = wintypes.HANDLE
@@ -261,26 +363,98 @@ class _Win32ProcessReader:
         if pid is None:
             raise ThemidaEmuError("Processo Ragexe.exe nao encontrado em execucao.")
         _Win32ProcessReader._cached_pid = pid
+        enable_se_debug_privilege()
         h = self._k32.OpenProcess(self.PROCESS_VM_READ | self.PROCESS_QUERY_INFORMATION, False, pid)
         if not h:
             err = ctypes.get_last_error()
             raise ThemidaEmuError(f"OpenProcess(PID={pid}) falhou (WinError {err}).")
         self._handle = h
         self.pid = pid
+        self._resolve_module_base(pid)
+
+    def _resolve_module_base(self, pid: int) -> None:
+        """Resolve lpBaseOfDll e exe_path reais do Ragexe.exe via Toolhelp32Snapshot."""
+        try:
+            class _MODENTRY32W(ctypes.Structure):
+                _fields_ = [
+                    ("dwSize", wintypes.DWORD),
+                    ("th32ModuleID", wintypes.DWORD),
+                    ("th32ProcessID", wintypes.DWORD),
+                    ("GlblcntUsage", wintypes.DWORD),
+                    ("ProccntUsage", wintypes.DWORD),
+                    ("modBaseAddr", ctypes.POINTER(ctypes.c_ubyte)),
+                    ("modBaseSize", wintypes.DWORD),
+                    ("hModule", wintypes.HMODULE),
+                    ("szModule", wintypes.WCHAR * 256),
+                    ("szExePath", wintypes.WCHAR * 260),
+                ]
+
+            self._k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+            self._k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+            self._k32.Module32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_MODENTRY32W)]
+            self._k32.Module32FirstW.restype = wintypes.BOOL
+            self._k32.Module32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_MODENTRY32W)]
+            self._k32.Module32NextW.restype = wintypes.BOOL
+            snap = self._k32.CreateToolhelp32Snapshot(0x18, pid)
+            if snap and snap != wintypes.HANDLE(-1).value:
+                try:
+                    me = _MODENTRY32W()
+                    me.dwSize = ctypes.sizeof(_MODENTRY32W)
+                    ok = self._k32.Module32FirstW(snap, ctypes.byref(me))
+                    while ok:
+                        if me.szModule.lower() == self.process_name:
+                            base = ctypes.cast(me.modBaseAddr, ctypes.c_void_p).value or 0
+                            if base:
+                                self.base_va = int(base) & 0xFFFFFFFF
+                            if me.szExePath:
+                                self.exe_path = me.szExePath
+                            break
+                        ok = self._k32.Module32NextW(snap, ctypes.byref(me))
+                finally:
+                    self._k32.CloseHandle(snap)
+        except Exception:
+            pass
+        if not self.exe_path:
+            try:
+                self.exe_path = psutil.Process(pid).exe()
+            except Exception:
+                pass
 
     def close(self) -> None:
         if self._handle:
             self._k32.CloseHandle(self._handle)
             self._handle = None
 
+    def _is_readable(self, va: int, size: int) -> bool:
+        if not self._handle or va < 0x10000 or va > 0x7FFFFFFF or size <= 0:
+            return False
+        mbi = _MEMORY_BASIC_INFORMATION()
+        mbi_size = ctypes.sizeof(mbi)
+        cur = va & 0xFFFFFFFF
+        end = cur + size
+        while cur < end:
+            if self._k32.VirtualQueryEx(self._handle, ctypes.c_void_p(cur), ctypes.byref(mbi), mbi_size) != mbi_size:
+                return False
+            if mbi.State != self.MEM_COMMIT or (mbi.Protect & (self.PAGE_NOACCESS | self.PAGE_GUARD)) != 0:
+                return False
+            base_addr = int(mbi.BaseAddress or 0)
+            reg_size = int(mbi.RegionSize or 0)
+            if reg_size <= 0 or base_addr + reg_size <= cur:
+                return False
+            cur = base_addr + reg_size
+        return True
+
     def read_va(self, va: int, size: int) -> bytes:
         if not self._handle:
             raise ThemidaEmuError("Win32ProcessReader nao aberto.")
+        va &= 0xFFFFFFFF
+        if not self._is_readable(va, size):
+            raise PageFaultError(f"Regiao 0x{va:08X} ({size}B) protegida/nao mapeada (VirtualQueryEx)")
         buf = (ctypes.c_ubyte * size)()
         read_bytes = ctypes.c_size_t(0)
         ok = self._k32.ReadProcessMemory(
             self._handle,
-            ctypes.c_void_p(va & 0xFFFFFFFF),
+            ctypes.c_void_p(va),
             buf,
             size,
             ctypes.byref(read_bytes),
@@ -415,9 +589,19 @@ class ThemidaSendEmulator:
         debug_trace: bool = False,
     ) -> None:
         self._init_pid = int(pid) if pid else None
-        self.s_instance_va = int(s_instance_va) & 0xFFFFFFFF
-        self.send_packet_va = int(send_packet_va) & 0xFFFFFFFF
-        self.cstream_send_va = int(cstream_send_va) & 0xFFFFFFFF
+        self._base_s_instance_va = int(s_instance_va) & 0xFFFFFFFF
+        self._base_send_packet_va = int(send_packet_va) & 0xFFFFFFFF
+        self._base_cstream_send_va = int(cstream_send_va) & 0xFFFFFFFF
+        self._image_base: int = RAGEXE_IMAGE_BASE
+        self.s_instance_va = self._base_s_instance_va
+        self.send_packet_va = self._base_send_packet_va
+        self.cstream_send_va = self._base_cstream_send_va
+        self._send_select_va: int = CRAG_SEND_SELECT_VA
+        self._xor_obfuscate_va: int = XOR_OBFUSCATE_VA
+        self._rand_s_helper_va: int = RAND_S_HELPER_VA
+        self._text_start_va: int = TEXT_START_VA
+        self._text_end_va: int = TEXT_END_VA
+        self._pe_fallback: _PeSectionFallback | None = None
         self.timeout_us = int(timeout_us)
         self.max_insns = int(max_insns)
         self.debug_trace = bool(debug_trace)
@@ -458,6 +642,7 @@ class ThemidaSendEmulator:
         self._last_unmapped_addr: int | None = None
         self._s_instance_stale: bool = False
         self._advanced_s_instance_diffs: dict[int, bytes] = {}
+        self._send_counter: int = 0
         self._emu_backoff_until: float = 0.0
 
     @staticmethod
@@ -492,6 +677,40 @@ class ThemidaSendEmulator:
             pass
         return (pid_hint or 0x1234), 0x5678
 
+    def _rebase_addresses(self, live_base: int) -> None:
+        live = (int(live_base) & 0xFFFFFFFF) or RAGEXE_IMAGE_BASE
+        self._image_base = live
+        delta = live - RAGEXE_IMAGE_BASE
+        self.s_instance_va = (self._base_s_instance_va + delta) & 0xFFFFFFFF
+        self.send_packet_va = (self._base_send_packet_va + delta) & 0xFFFFFFFF
+        self.cstream_send_va = (self._base_cstream_send_va + delta) & 0xFFFFFFFF
+        self._send_select_va = (CRAG_SEND_SELECT_VA + delta) & 0xFFFFFFFF
+        self._xor_obfuscate_va = (XOR_OBFUSCATE_VA + delta) & 0xFFFFFFFF
+        self._rand_s_helper_va = (RAND_S_HELPER_VA + delta) & 0xFFFFFFFF
+        self._text_start_va = (TEXT_START_VA + delta) & 0xFFFFFFFF
+        self._text_end_va = (TEXT_END_VA + delta) & 0xFFFFFFFF
+
+    def _init_pe_fallback(self, exe_path: str | None, live_base: int) -> None:
+        candidates: list[Path] = []
+        if exe_path:
+            candidates.append(Path(exe_path))
+        try:
+            cfg_path = Path(__file__).resolve().parent / "filters_config.json"
+            if cfg_path.is_file():
+                cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+                grf = cfg.get("grf_path") or cfg.get("data_grf")
+                if grf:
+                    candidates.append(Path(grf).parent / "Ragexe.exe")
+        except Exception:
+            pass
+        for cand in candidates:
+            if cand.is_file():
+                try:
+                    self._pe_fallback = _PeSectionFallback(cand, live_base)
+                    return
+                except Exception:
+                    continue
+
     def _resolve_s_instance(self, read_u32_fn) -> int:
         """Resolve o ponteiro `this` de CRagConnection suportando instancia inline em s_instance_va."""
         raw_val = read_u32_fn(self.s_instance_va)
@@ -499,7 +718,7 @@ class ThemidaSendEmulator:
             raise ThemidaEmuError(f"s_instance nulo em 0x{self.s_instance_va:08X}")
         try:
             deref_val = read_u32_fn(raw_val)
-            if TEXT_START_VA <= deref_val <= TEXT_END_VA:
+            if self._text_start_va <= deref_val <= self._text_end_va:
                 return self.s_instance_va
         except (PageFaultError, ThemidaEmuError):
             pass
@@ -520,12 +739,21 @@ class ThemidaSendEmulator:
         w32 = _Win32ProcessReader(pid=self._init_pid)
         try:
             w32.open()
-            s_inst = self._resolve_s_instance(w32.read_u32)
+            self._rebase_addresses(w32.base_va)
+            self._init_pe_fallback(w32.exe_path, w32.base_va)
             self._win32_reader = w32
+            try:
+                s_inst = self._resolve_s_instance(w32.read_u32)
+            except PageFaultError:
+                if self._pe_fallback is not None:
+                    s_inst = self._resolve_s_instance(self._read_u32)
+                else:
+                    raise
             self._s_instance = s_inst
             self._pid, self._tid = self._detect_ragexe_pid_tid(w32.pid)
             return
         except Exception as w32_exc:
+            self._win32_reader = None
             w32.close()
             raise ThemidaEmuError(
                 f"Nao foi possivel ler memoria do Ragexe.exe via ReadProcessMemory: {w32_exc}."
@@ -536,18 +764,21 @@ class ThemidaSendEmulator:
         with self._uc_lock:
             self._advanced_s_instance_diffs.clear()
             self._s_instance_stale = True
+            self._send_counter = 0
 
     def clear_advanced_state(self) -> None:
         """Limpa o estado avancado de CStream (usado em troca de mapa 0x0AC7 ou nova conexao TCP)."""
         with self._uc_lock:
             self._advanced_s_instance_diffs.clear()
             self._s_instance_stale = True
+            self._send_counter = 0
 
     def reset(self) -> None:
         """Reseta o estado avancado de CStream e marca s_instance para releitura rapida na proxima chamada."""
         with self._uc_lock:
             self._advanced_s_instance_diffs.clear()
             self._s_instance_stale = True
+            self._send_counter = 0
             self._captured = {"packet": None, "fault_va": None}
             self._sys_crossings.clear()
             self._non_dll_trace.clear()
@@ -596,10 +827,22 @@ class ThemidaSendEmulator:
         try:
             return self._win32_reader.read_page_or_region(page_va, PAGE_SIZE)
         except PageFaultError:
+            if self._pe_fallback is not None:
+                pe_page = self._pe_fallback.read_page(page_va)
+                if pe_page is not None:
+                    return pe_page
             # Se o processo foi reiniciado ou o handle ficou obsoleto, reabre uma vez
             self._win32_reader.close()
             self._win32_reader.open()
-            return self._win32_reader.read_page_or_region(page_va, PAGE_SIZE)
+            self._rebase_addresses(self._win32_reader.base_va)
+            try:
+                return self._win32_reader.read_page_or_region(page_va, PAGE_SIZE)
+            except PageFaultError:
+                if self._pe_fallback is not None:
+                    pe_page = self._pe_fallback.read_page(page_va)
+                    if pe_page is not None:
+                        return pe_page
+                raise
 
     def _read_page(self, page_va: int) -> bytes:
         """Le uma pagina de 4 KiB do Ragexe.exe via ReadProcessMemory (com cache local)."""
@@ -752,35 +995,36 @@ class ThemidaSendEmulator:
             return
         self._iat_resolved = True
         try:
-            dos = self._read_bytes(RAGEXE_IMAGE_BASE, 0x40)
+            img_base = self._image_base
+            dos = self._read_bytes(img_base, 0x40)
             if dos[:2] != b"MZ":
                 return
             e_lfanew = struct.unpack("<I", dos[0x3C:0x40])[0]
-            pe_hdr = self._read_bytes(RAGEXE_IMAGE_BASE + e_lfanew, 0x88)
+            pe_hdr = self._read_bytes(img_base + e_lfanew, 0x88)
             if pe_hdr[:4] != b"PE\x00\x00" or struct.unpack("<H", pe_hdr[0x18:0x1A])[0] != 0x010B:
                 return
             imp_rva, imp_size = struct.unpack("<II", pe_hdr[0x80:0x88])
             if imp_rva == 0 or imp_size == 0:
                 return
             for desc_idx in range(256):
-                desc = self._read_bytes(RAGEXE_IMAGE_BASE + imp_rva + desc_idx * 20, 20)
+                desc = self._read_bytes(img_base + imp_rva + desc_idx * 20, 20)
                 orig_thunk_rva, _ts, _fwd, name_rva, first_thunk_rva = struct.unpack("<IIIII", desc)
                 if name_rva == 0 or first_thunk_rva == 0:
                     break
-                dll_name = self._read_cstr(RAGEXE_IMAGE_BASE + name_rva).lower()
+                dll_name = self._read_cstr(img_base + name_rva).lower()
                 if not dll_name:
                     continue
                 for idx in range(4096):
-                    func_va = self._read_u32(RAGEXE_IMAGE_BASE + first_thunk_rva + idx * 4)
+                    func_va = self._read_u32(img_base + first_thunk_rva + idx * 4)
                     if func_va == 0:
                         break
                     func_name = ""
                     if orig_thunk_rva:
-                        thunk = self._read_u32(RAGEXE_IMAGE_BASE + orig_thunk_rva + idx * 4)
+                        thunk = self._read_u32(img_base + orig_thunk_rva + idx * 4)
                         if thunk & 0x80000000:
                             func_name = f"ord_{thunk & 0xFFFF}"
                         elif thunk:
-                            func_name = self._read_cstr(RAGEXE_IMAGE_BASE + thunk + 2)
+                            func_name = self._read_cstr(img_base + thunk + 2)
                     if func_va >= 0x10000000:
                         if func_name:
                             self._export_map.setdefault(func_va, (dll_name, func_name))
@@ -1079,7 +1323,7 @@ class ThemidaSendEmulator:
             uc.mem_write(TEB_VA + 0x2C, struct.pack("<I", TEB_VA + 0x800))  # TLS array
             uc.mem_write(TEB_VA + 0x30, struct.pack("<I", PEB_VA))  # PEB pointer
             uc.mem_write(TEB_VA + 0xC0, struct.pack("<I", WOW64_TRANSITION_VA))  # WOW32Reserved
-            uc.mem_write(PEB_VA + 0x08, struct.pack("<I", RAGEXE_IMAGE_BASE))  # ImageBaseAddress
+            uc.mem_write(PEB_VA + 0x08, struct.pack("<I", self._image_base))  # ImageBaseAddress
             uc.mem_write(PEB_VA + 0x18, struct.pack("<I", 0x00150000))  # ProcessHeap
             uc.reg_write(UC_X86_REG_MSR, (0xC0000100, TEB_VA))
             uc.mem_write(STOP_SENTINEL_VA, b"\xCC")
@@ -1264,6 +1508,7 @@ class ThemidaSendEmulator:
         # Rele s_instance da RAM real quando marcado como stale, em force_refresh ou em sondagem (commit_state=False)
         if force_refresh:
             self._advanced_s_instance_diffs.clear()
+            self._send_counter = 0
         if force_refresh or self._s_instance_stale or not commit_state:
             self._s_instance_stale = False
             s_inst_before_merge = self._refresh_s_instance_in_uc(uc, mapped_pages)
@@ -1589,7 +1834,7 @@ class ThemidaSendEmulator:
                 return True
             if name in ("getmodulehandlea", "getmodulehandlew"):
                 mod_ptr = _uc_read_u32(uc_inst, esp + 4)
-                _stub_return(uc_inst, esp, 4, RAGEXE_IMAGE_BASE if mod_ptr == 0 else 0)
+                _stub_return(uc_inst, esp, 4, self._image_base if mod_ptr == 0 else 0)
                 return True
             if name == "ntqueryinformationprocess":
                 _stub_return(uc_inst, esp, 20, 0xC0000002)
@@ -1609,7 +1854,7 @@ class ThemidaSendEmulator:
                 raise ThemidaEmuError(f"Tamanho invalido em CStream::Send: {out_len}")
 
         def _on_send_select(uc_inst: Uc, address: int, _size: int, _user_data) -> None:
-            if address != CRAG_SEND_SELECT_VA:
+            if address != self._send_select_va:
                 return
             pkt_out = _read_out_buffer_packet(uc_inst)
             if pkt_out is not None:
@@ -1754,7 +1999,7 @@ class ThemidaSendEmulator:
                         return
 
         def _on_skip_xor(uc_inst: Uc, address: int, _size: int, _user_data) -> None:
-            if not self._skip_xor_active or address != XOR_OBFUSCATE_VA:
+            if not self._skip_xor_active or address != self._xor_obfuscate_va:
                 return
             esp = uc_inst.reg_read(UC_X86_REG_ESP)
             ret_addr = _uc_read_u32(uc_inst, esp)
@@ -1793,7 +2038,7 @@ class ThemidaSendEmulator:
             uc_inst.reg_write(UC_X86_REG_EIP, ret_addr)
 
         def _on_rand_s_va(uc_inst: Uc, address: int, _size: int, _user_data) -> None:
-            if address != RAND_S_HELPER_VA:
+            if address != self._rand_s_helper_va:
                 return
             esp = uc_inst.reg_read(UC_X86_REG_ESP)
             _stub_rand_s(uc_inst, esp)
@@ -1822,8 +2067,8 @@ class ThemidaSendEmulator:
                 _on_unmapped,
             )
             uc.hook_add(UC_HOOK_CODE, _on_cstream_send, begin=self.cstream_send_va, end=self.cstream_send_va + 1)
-            uc.hook_add(UC_HOOK_CODE, _on_send_select, begin=CRAG_SEND_SELECT_VA, end=CRAG_SEND_SELECT_VA + 1)
-            uc.hook_add(UC_HOOK_CODE, _on_rand_s_va, begin=RAND_S_HELPER_VA, end=RAND_S_HELPER_VA + 1)
+            uc.hook_add(UC_HOOK_CODE, _on_send_select, begin=self._send_select_va, end=self._send_select_va + 1)
+            uc.hook_add(UC_HOOK_CODE, _on_rand_s_va, begin=self._rand_s_helper_va, end=self._rand_s_helper_va + 1)
             for ws_va in sorted(self._ws2_send_vas | self._ws2_wsasend_vas | self._ws2_select_vas):
                 uc.hook_add(UC_HOOK_CODE, _on_ws2_send, begin=ws_va, end=ws_va + 1)
                 self._hooked_ws_vas.add(ws_va)
@@ -1836,7 +2081,7 @@ class ThemidaSendEmulator:
             if self.debug_trace:
                 uc.hook_add(UC_HOOK_CODE, _on_non_dll_code, begin=0x00010000, end=SYS_ADDR_MIN - 1)
                 uc.hook_add(UC_HOOK_CODE, _on_sys_code, begin=SYS_ADDR_MIN, end=0x7FFFFFFF)
-            uc.hook_add(UC_HOOK_CODE, _on_skip_xor, begin=XOR_OBFUSCATE_VA, end=XOR_OBFUSCATE_VA + 1)
+            uc.hook_add(UC_HOOK_CODE, _on_skip_xor, begin=self._xor_obfuscate_va, end=self._xor_obfuscate_va + 1)
             if self._offline_reader is not None and self._read_bytes(0x00F44EF0, 4) == b"\x00\x00\x00\x00":
                 uc.hook_add(UC_HOOK_CODE, _on_offline_aullrem, begin=0x00F44EF0, end=0x00F44EF1)
 
@@ -2040,6 +2285,7 @@ class ThemidaSendEmulator:
         def _finalize_state() -> None:
             if commit_state:
                 self._commit_s_instance_diffs(uc, s_inst_before_merge)
+                self._send_counter += 1
             elif s_inst_before_merge:
                 try:
                     uc.mem_write(self._s_instance, s_inst_before_merge)
@@ -2049,11 +2295,6 @@ class ThemidaSendEmulator:
         if last_exc is not None:
             exc = last_exc
             elapsed_ms = (time.monotonic() - t_start) * 1000.0
-            if exc.errno in (UC_ERR_READ_UNMAPPED, UC_ERR_WRITE_UNMAPPED):
-                self._page_cache.clear()
-                self._s_instance_stale = True
-                self._dirty = True
-                self._emu_backoff_until = time.monotonic() + 0.12
             if captured["packet"] is None:
                 pkt = _read_out_buffer_packet(uc)
                 if pkt is not None:
@@ -2072,6 +2313,11 @@ class ThemidaSendEmulator:
                 if pkt is not None:
                     _finalize_state()
                     return pkt
+                if exc.errno in (UC_ERR_READ_UNMAPPED, UC_ERR_WRITE_UNMAPPED):
+                    self._page_cache.clear()
+                    self._s_instance_stale = True
+                    self._dirty = True
+                    self._emu_backoff_until = time.monotonic() + 0.12
                 eip = uc.reg_read(UC_X86_REG_EIP)
                 eax = uc.reg_read(UC_X86_REG_EAX)
                 ecx = uc.reg_read(UC_X86_REG_ECX)

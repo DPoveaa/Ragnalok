@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import sys
 import threading
 from threading import Event, Thread
@@ -664,6 +665,7 @@ class OverlayHudMixin:
                     keep_tier1_in_bag=bool(self.filters_config.get("keep_tier1_in_bag", True)),
                     kafra_deposit_rule=str(self.filters_config.get("kafra_deposit_rule", "all")),
                     kafra_deposit_items=self.filters_config.get("kafra_deposit_items", ()),
+                    kafra_protected_items=self.filters_config.get("kafra_protected_items", [601, 602]),
                     anti_ks_enabled=bool(self.filters_config.get("anti_ks_enabled", False)),
                     flee_mvp_enabled=bool(self.filters_config.get("flee_mvp_enabled", False)),
                     flee_level_diff=int(self.filters_config.get("flee_level_diff", 10)),
@@ -738,9 +740,9 @@ class OverlayHudMixin:
                                 font=("Segoe UI", 9, "bold"), anchor="w", cursor="fleur")
         status_label.pack(side="left")
         self._hud_farm_btn = button(strip, "⚔️ Farmar", self._on_hud_mode_farm)
-        self._hud_kafra_btn = button(strip, "📦 Kafra", self._on_hud_mode_kafra)
-        self._hud_pause_btn = button(strip, "⏸ Pausar", self._on_hud_mode_pause)
-        self._hud_bot_mode = "PAUSED"
+        self._hud_kafra_btn = button(strip, "📦 Ir p/ Kafra", self._on_hud_mode_kafra)
+        self._hud_pause_btn = button(strip, "⏹ Parar", self._on_hud_mode_pause)
+        self._hud_bot_mode = "IDLE"
         self._hud_hide_game_btn = button(strip, "Ocultar Jogo", self._toggle_hide_game)
         self._set_hud_running(False)
         for target_kind, widgets in (
@@ -854,20 +856,18 @@ class OverlayHudMixin:
             self._focus_hud_game()
         sub_button(sub_patrol, "Gravar Pontos A e B", _start_ab_record,
                    "Vá ao Ponto A no jogo e aperte Espaço 2x seguidas (~450ms), depois repita no Ponto B.")
-        pt_a = self.filters_config.get("patrol_ab_point_a") or [0, 0]
-        pt_b = self.filters_config.get("patrol_ab_point_b") or [0, 0]
-        self._patrol_ax_var = tk.StringVar(value=str(pt_a[0]))
-        self._patrol_ay_var = tk.StringVar(value=str(pt_a[1]))
-        self._patrol_bx_var = tk.StringVar(value=str(pt_b[0]))
-        self._patrol_by_var = tk.StringVar(value=str(pt_b[1]))
+        self._patrol_ax_var = tk.StringVar(value="")
+        self._patrol_ay_var = tk.StringVar(value="")
+        self._patrol_bx_var = tk.StringVar(value="")
+        self._patrol_by_var = tk.StringVar(value="")
         def _save_ab_coords():
             try:
                 ax, ay = int(self._patrol_ax_var.get()), int(self._patrol_ay_var.get())
                 bx, by = int(self._patrol_bx_var.get()), int(self._patrol_by_var.get())
             except ValueError:
                 return
-            self._save_hud_setting("patrol_ab_point_a", [ax, ay])
-            self._save_hud_setting("patrol_ab_point_b", [bx, by])
+            self.filters_config["patrol_ab_point_a"] = [ax, ay]
+            self.filters_config["patrol_ab_point_b"] = [bx, by]
             self._sync_net_farm_controller()
         def _use_cur_pos(which):
             w_obj = getattr(self.feed, "world", None)
@@ -905,10 +905,15 @@ class OverlayHudMixin:
                   "Ataca monstros encontrados durante a patrulha A↔B.")
         def _toggle_patrol_ab():
             _save_ab_coords()
+            pt_a_cur = self.filters_config.get("patrol_ab_point_a")
+            pt_b_cur = self.filters_config.get("patrol_ab_point_b")
             cur = bool(self.filters_config.get("patrol_ab_enabled", False))
-            new_en = not cur
-            self._save_hud_setting("patrol_ab_enabled", new_en)
-            self._save_hud_setting("nav_mode", "WAYPOINT_PATROL" if new_en else "EXPLORE_MAP")
+            new_en = (not cur) and bool(pt_a_cur and pt_b_cur)
+            if not cur and not (pt_a_cur and pt_b_cur):
+                self._patrol_ab_status_var.set("Defina os Pontos A e B nesta sessão antes de ativar.")
+                return
+            self.filters_config["patrol_ab_enabled"] = new_en
+            self.filters_config["nav_mode"] = "WAYPOINT_PATROL" if new_en else "EXPLORE_MAP"
             if new_en:
                 self._resume_hud_automation()
             self._sync_net_farm_controller()
@@ -1002,6 +1007,107 @@ class OverlayHudMixin:
         k_wt_ent._hud_finish = _save_k_wt
         label(kafra_w_row, "%").pack(side="left")
         help_icon(kafra_w_row, "Vai automaticamente à Kafra mais próxima ao atingir essa porcentagem de peso.")
+
+        prot_hdr = row(sub_kafra)
+        label(prot_hdr, "Itens Protegidos (Não guardar na Kafra)").pack(side="left")
+        help_icon(prot_hdr, "Tudo que não estiver equipado será guardado na Kafra, exceto os IDs protegidos abaixo e itens intransferíveis.")
+        prot_list_frame = tk.Frame(sub_kafra, bg=bg)
+        prot_list_frame.pack(fill="x", pady=(1, 2))
+        prot_add_row = row(sub_kafra)
+        label(prot_add_row, "ID:").pack(side="left")
+        prot_id_ent = entry(prot_add_row, 8)
+        prot_inv_hdr = row(sub_kafra)
+        label(prot_inv_hdr, "Proteger da mochila:").pack(side="left")
+        prot_inv_frame = tk.Frame(sub_kafra, bg=bg)
+        prot_inv_frame.pack(fill="x", pady=(1, 2))
+
+        def _get_prot_ids() -> list[int]:
+            raw = self.filters_config.get("kafra_protected_items", [601, 602])
+            if not isinstance(raw, list):
+                return [601, 602]
+            return sorted({int(x) for x in raw if str(x).strip().isdigit() and int(x) > 0})
+
+        def _save_prot_ids(new_ids: list[int]):
+            clean = sorted({int(x) for x in new_ids if int(x) > 0})
+            self._save_hud_setting("kafra_protected_items", clean)
+            ctrl = getattr(self, "_net_farm_controller", None)
+            if ctrl is not None:
+                ctrl.set_options(kafra_protected_items=clean)
+            self._sync_net_farm_controller()
+            _render_prot_ui()
+
+        def _add_prot_id(iid: int):
+            if iid <= 0:
+                return
+            ctrl = getattr(self, "_net_farm_controller", None)
+            if ctrl is not None and hasattr(ctrl, "add_kafra_protected_item"):
+                clean = ctrl.add_kafra_protected_item(iid)
+                self._save_hud_setting("kafra_protected_items", clean)
+                _render_prot_ui()
+                return
+            cur = _get_prot_ids()
+            if iid not in cur:
+                cur.append(iid)
+            _save_prot_ids(cur)
+
+        def _remove_prot_id(iid: int):
+            ctrl = getattr(self, "_net_farm_controller", None)
+            if ctrl is not None and hasattr(ctrl, "remove_kafra_protected_item"):
+                clean = ctrl.remove_kafra_protected_item(iid)
+                self._save_hud_setting("kafra_protected_items", clean)
+                _render_prot_ui()
+                return
+            _save_prot_ids([x for x in _get_prot_ids() if x != iid])
+
+        def _add_prot_from_entry():
+            raw = prot_id_ent.get().strip()
+            if raw.isdigit() and int(raw) > 0:
+                _add_prot_id(int(raw))
+                prot_id_ent.delete(0, tk.END)
+
+        def _render_prot_ui():
+            for child in prot_list_frame.winfo_children():
+                child.destroy()
+            prot_ids = _get_prot_ids()
+            if not prot_ids:
+                label(row(prot_list_frame), "(Nenhum item protegido)").pack(side="left")
+            else:
+                for iid in prot_ids:
+                    r_p = row(prot_list_frame)
+                    iname = self._item_name(iid) or f"Item #{iid}"
+                    label(r_p, f"{iid} — {iname}").pack(side="left")
+                    button(r_p, "X", lambda x=iid: _remove_prot_id(x))
+            for child in prot_inv_frame.winfo_children():
+                child.destroy()
+            world = getattr(getattr(self, "feed", None), "world", None)
+            inv_snap = {}
+            if world is not None:
+                with world.lock:
+                    inv_snap = dict(getattr(world, "inventory", {}) or {})
+            seen: set[int] = set(prot_ids)
+            shown = 0
+            for _idx, item in sorted(inv_snap.items()):
+                nid = int(item[0])
+                cnt = int(item[1]) if len(item) > 1 else 1
+                equipped = bool(item[3]) if len(item) > 3 else False
+                if equipped or cnt <= 0 or nid <= 0 or nid in seen:
+                    continue
+                seen.add(nid)
+                iname = self._item_name(nid) or f"#{nid}"
+                short = iname[:18] + ("…" if len(iname) > 18 else "")
+                r_i = row(prot_inv_frame)
+                button(r_i, f"+ {nid} — {short}", lambda x=nid: _add_prot_id(x))
+                shown += 1
+                if shown >= 6:
+                    break
+            if shown == 0:
+                label(row(prot_inv_frame), "(Sem novos itens na mochila)").pack(side="left")
+
+        prot_id_ent._hud_finish = _add_prot_from_entry
+        button(prot_add_row, "+ Proteger", _add_prot_from_entry)
+        button(prot_inv_hdr, "↻", _render_prot_ui)
+        _render_prot_ui()
+
         sub_button(sub_kafra, "Ir para Kafra Agora", lambda: (self._close_hud_submenu(), self._request_kafra_storage()),
                    "Inicia imediatamente a rota e depósito no armazém da Kafra.")
 
@@ -1321,10 +1427,36 @@ class OverlayHudMixin:
             relief="flat", bd=0, highlightthickness=0, font=("Segoe UI", 8), height=4,
         )
         wm_listbox.pack(fill="x")
-        canvas = tk.Canvas(world_map, bg=surface, highlightthickness=0, width=406, height=130)
+        canvas = tk.Canvas(world_map, bg=surface, highlightthickness=0, width=420, height=280)
         canvas.pack(fill="both", expand=True)
         tk.Label(world_map, textvariable=map_notice, bg=bg, fg="#cbd5e1", font=("Segoe UI", 8),
                  anchor="w").pack(fill="x", pady=(2, 0))
+        self._wm_pil_image = None
+        self._wm_tk_image = None
+        self._wm_img_rect = (0, 0, 420, 280)
+        try:
+            from io import BytesIO
+            from PIL import Image, ImageTk
+            from grf_reader import GrfReader
+            for cand_grf in (Path(r"D:\Jogos\Ragnarok\data.grf"), Path("data.grf")):
+                if cand_grf.is_file():
+                    grf = GrfReader(cand_grf)
+                    try:
+                        raw_tex = None
+                        for tex_path in (
+                            r"data\texture\유저인터페이스\worldmap.jpg",
+                            r"data\texture\유저인터페이스\worldmap.bmp",
+                        ):
+                            if tex_path in grf:
+                                raw_tex = grf.read(tex_path)
+                                break
+                        if raw_tex:
+                            self._wm_pil_image = Image.open(BytesIO(raw_tex)).convert("RGB")
+                    finally:
+                        grf.close()
+                    break
+        except Exception:
+            self._wm_pil_image = None
 
         cand_row = row(world_map)
         label(cand_row, "Candidato:").pack(side="left")
@@ -1360,6 +1492,19 @@ class OverlayHudMixin:
             canvas.delete("all")
             w = max(1, canvas.winfo_width())
             h = max(1, canvas.winfo_height())
+            img_x, img_y, img_w, img_h = 0, 0, w, h
+            if self._wm_pil_image is not None:
+                from PIL import Image, ImageTk
+                tw, th = self._wm_pil_image.size
+                scale = min(w / float(tw), h / float(th))
+                img_w = max(1, int(round(tw * scale)))
+                img_h = max(1, int(round(th * scale)))
+                img_x = (w - img_w) // 2
+                img_y = (h - img_h) // 2
+                resized = self._wm_pil_image.resize((img_w, img_h), Image.Resampling.BILINEAR)
+                self._wm_tk_image = ImageTk.PhotoImage(resized)
+                canvas.create_image(img_x, img_y, anchor="nw", image=self._wm_tk_image)
+            self._wm_img_rect = (img_x, img_y, img_w, img_h)
             entries = self._get_world_map_region_entries(self._world_map_region)
             wm_listbox.delete(0, tk.END)
             for entry in entries:
@@ -1369,22 +1514,24 @@ class OverlayHudMixin:
                 canvas.create_text(w // 2, h // 2, text="Sem mapas nesta região", fill=fg, font=font)
                 return
             layer_colors = {
-                "city": ("#3b2f63", "#8b5cf6"),
-                "field": ("#1f2937", "#3b82f6"),
-                "factory_lab": ("#3b2430", "#f43f5e"),
-                "dungeon": ("#2d223b", "#a855f7"),
-                "submap": ("#1e3a3a", "#14b8a6"),
+                "city": ("#3b2f63", "#00F0FF"),
+                "field": ("#1f2937", "#00FF88"),
+                "factory_lab": ("#3b2430", "#FF2A55"),
+                "dungeon": ("#2d223b", "#D400FF"),
+                "submap": ("#1e3a3a", "#FFD700"),
             }
             for entry in entries:
                 rx = entry.get("rx", 0.5)
                 ry = entry.get("ry", 0.5)
-                rad = entry.get("radius", 0.05)
-                x1, x2 = (rx - rad * 0.7) * w, (rx + rad * 0.7) * w
-                y1, y2 = (ry - rad * 0.7) * h, (ry + rad * 0.7) * h
-                fill_c, out_c = layer_colors.get(entry.get("layer", "field"), ("#2b2543", purple))
-                canvas.create_oval(x1, y1, x2, y2, fill=fill_c, outline=out_c, width=1)
-                canvas.create_text(rx * w, ry * h, fill=fg,
-                                   text=entry.get("label") or entry["map_name"], font=("Segoe UI", 7))
+                px_e = img_x + rx * img_w
+                py_e = img_y + ry * img_h
+                r_px = 4 if entry.get("layer") != "city" else 6
+                _, out_c = layer_colors.get(entry.get("layer", "field"), ("#2b2543", purple))
+                canvas.create_oval(px_e - r_px, py_e - r_px, px_e + r_px, py_e + r_px,
+                                   fill="", outline=out_c, width=2 if entry.get("layer") == "city" else 1)
+                if entry.get("layer") == "city":
+                    canvas.create_text(px_e, py_e - 9, fill="#F8FAFC",
+                                       text=entry.get("label") or entry["map_name"], font=("Segoe UI", 7, "bold"))
 
         def set_region(reg_key):
             self._world_map_region = reg_key
@@ -1403,11 +1550,30 @@ class OverlayHudMixin:
             )
             region_buttons[reg_key].pack(side="left", padx=1)
 
+        def _canvas_to_rx_ry(event):
+            img_x, img_y, img_w, img_h = self._wm_img_rect
+            rx = max(0.0, min(1.0, (event.x - img_x) / float(max(1, img_w))))
+            ry = max(0.0, min(1.0, (event.y - img_y) / float(max(1, img_h))))
+            return rx, ry
+
+        def hover_map(event):
+            rx, ry = _canvas_to_rx_ry(event)
+            cands = self._get_world_map_candidates(rx, ry, region_filter=self._world_map_region)
+            canvas.delete("wm_hover")
+            if not cands:
+                return
+            best = cands[0]
+            img_x, img_y, img_w, img_h = self._wm_img_rect
+            hx = img_x + best.get("rx", 0.5) * img_w
+            hy = img_y + best.get("ry", 0.5) * img_h
+            lbl = f"{best.get('label', best['map_name'])} [{best['map_name']}]"
+            canvas.create_oval(hx - 8, hy - 8, hx + 8, hy + 8, outline="#FFD700", width=2, tags="wm_hover")
+            tx = max(60, min(canvas.winfo_width() - 60, hx))
+            ty = max(14, hy - 16)
+            canvas.create_text(tx, ty, text=lbl, fill="#FFD700", font=("Segoe UI", 8, "bold"), tags="wm_hover")
+
         def select_map(event):
-            w = max(1, canvas.winfo_width())
-            h = max(1, canvas.winfo_height())
-            rx = max(0.0, min(1.0, event.x / w))
-            ry = max(0.0, min(1.0, event.y / h))
+            rx, ry = _canvas_to_rx_ry(event)
             cands = self._get_world_map_candidates(rx, ry, region_filter=self._world_map_region)
             if not cands:
                 msg = f"Nenhum mapa mapeado em ({rx:.3f}, {ry:.3f})"
@@ -1422,6 +1588,7 @@ class OverlayHudMixin:
             extra = f" (+{len(cands) - 1} próximos)" if len(cands) > 1 else ""
             map_notice.set(f"{best.get('label', best['map_name'])} [{best.get('region', '')}]{extra}")
             refresh_candidates_ui()
+            self._show_world_map_popup(best, event.x_root, event.y_root, candidates=cands)
 
         def select_list_map(_event=None):
             sel = wm_listbox.curselection()
@@ -1435,6 +1602,7 @@ class OverlayHudMixin:
 
         wm_listbox.bind("<<ListboxSelect>>", guard(select_list_map))
         canvas.bind("<Configure>", guard(draw_world_map))
+        canvas.bind("<Motion>", guard(hover_map))
         canvas.bind("<Button-1>", guard(select_map))
         button(map_controls, "Viajar", lambda: self._hud_travel(map_target.get(), "travel"))
         button(map_controls, "Viajar e Farmar", lambda: self._hud_travel(map_target.get(), "farm"))
@@ -1643,12 +1811,8 @@ class OverlayHudMixin:
         check(execution, "Coleta (Loot) ativa", self._loot_enabled_var, self._on_toggle_loot_setting,
               "Habilita ou desabilita a coleta automática de itens no ciclo unificado.")
         self._hud_pause_var = tk.BooleanVar(value=self.filters_config["hud_pause_on_drawer"])
-        self._hud_mouse_pause_var = tk.BooleanVar(value=self.filters_config["hud_pause_on_click"])
         check(execution, "Pausar ao abrir uma gaveta", self._hud_pause_var, self._save_hud_pause,
               "Retoma ao fechar se a execução estava em Play.")
-        check(execution, "Pausar ao clicar manualmente no jogo", self._hud_mouse_pause_var,
-              lambda: self._save_hud_setting("hud_pause_on_click", self._hud_mouse_pause_var.get()),
-              "Depois do clique, use Play para retomar.")
         check(execution, "Ignorar lixo com peso acima de 60%", self._ignore_tier3_over_60)
         button(row(execution), "Minimizar para bandeja", self._minimize_hud)
         self._hud_tray_status = label(execution, "", purple)
@@ -1674,9 +1838,6 @@ class OverlayHudMixin:
             self._save_hud_setting("auto_store_kafra", auto_store.get())
 
         check(kafra, "Auto-Guardar na Kafra por peso ou slots", auto_store, toggle_kafra)
-        pin_debug = tk.BooleanVar(value=self.filters_config["kafra_pin_debug"])
-        check(kafra, "Debug da janela de senha", pin_debug,
-              lambda: self._set_kafra_pin_debug(pin_debug.get()))
         for key, title, mask in (
             ("kafra_trigger_weight_pct", "Peso %", ""),
             ("kafra_trigger_slots", "Limite de slots", ""),
@@ -1693,11 +1854,7 @@ class OverlayHudMixin:
             field.pack(side="right", fill="x", expand=True, padx=(8, 0))
             self._bind_hud_entry(field, surface)
             field._hud_finish = guard(lambda name=key, entry=field: self._save_kafra_field(name, entry))
-        button(row(kafra), "Testar senha", self._queue_pin_probe)
-        self._pin_test_status = tk.StringVar(value="")
-        tk.Label(kafra, textvariable=self._pin_test_status, bg=bg, fg=fg, font=font,
-                 anchor="w", wraplength=340).pack(fill="x")
-        button(row(kafra), "Guardar na Kafra Agora", self._request_kafra_storage)
+        button(row(kafra), "Ir p/ Kafra Agora", self._request_kafra_storage)
 
         survival = pages["Sobrevivência"]
         for key, title in (
@@ -1737,10 +1894,6 @@ class OverlayHudMixin:
             spin.pack(side="right")
             self._bind_hud_entry(spin, surface)
             spin._hud_finish = save_survival_numbers
-        test_row = row(survival)
-        button(test_row, "Testar Sentar (Insert)", self._test_sit_key)
-        self._hud_sit_test_status = label(test_row, "", purple)
-        self._hud_sit_test_status.pack(side="left", padx=5)
 
         visuals = pages["Visuais"]
         cam_row = row(visuals)
@@ -2128,19 +2281,26 @@ class OverlayHudMixin:
         ctrl = getattr(self, "_net_farm_controller", None)
         if ctrl is not None:
             m = getattr(ctrl, "mode", None)
-            if m in ("FARM", "KAFRA", "PAUSED"):
-                return m
+            m_str = getattr(m, "value", m)
+            if m_str in ("FARM", "IDLE", "KAFRA", "GOTO"):
+                return m_str
+            if m_str == "NAVIGATING":
+                return "GOTO"
+            if m_str == "PAUSED":
+                return "IDLE"
         if getattr(self, "_kafra_requested", False) or self._kafra_cycle is not None:
             return "KAFRA"
-        return "FARM" if self._automation_running else "PAUSED"
+        if getattr(self, "_minimap_goal", None) is not None:
+            return "GOTO"
+        return "FARM" if self._automation_running else "IDLE"
 
     def _update_hud_play(self):
         mode = self._current_hud_bot_mode()
         self._hud_bot_mode = mode
         styles = {
             "FARM": ("#16a34a" if mode == "FARM" else "#1f2937", "#ffffff" if mode == "FARM" else "#cbd5e1"),
-            "KAFRA": ("#d97706" if mode == "KAFRA" else "#1f2937", "#ffffff" if mode == "KAFRA" else "#cbd5e1"),
-            "PAUSED": ("#6d28d9" if mode == "PAUSED" else "#1f2937", "#ffffff" if mode == "PAUSED" else "#cbd5e1"),
+            "KAFRA": ("#0284c7" if mode == "KAFRA" else "#1f2937", "#ffffff" if mode == "KAFRA" else "#cbd5e1"),
+            "IDLE": ("#6d28d9" if mode == "IDLE" else "#1f2937", "#ffffff" if mode == "IDLE" else "#cbd5e1"),
         }
         if getattr(self, "_hud_play_display", None) != mode:
             if hasattr(self, "_hud_farm_btn"):
@@ -2148,17 +2308,26 @@ class OverlayHudMixin:
             if hasattr(self, "_hud_kafra_btn"):
                 self._hud_kafra_btn.configure(bg=styles["KAFRA"][0], fg=styles["KAFRA"][1])
             if hasattr(self, "_hud_pause_btn"):
-                self._hud_pause_btn.configure(bg=styles["PAUSED"][0], fg=styles["PAUSED"][1])
+                self._hud_pause_btn.configure(bg=styles["IDLE"][0], fg=styles["IDLE"][1])
             self._hud_play_display = mode
 
     def _on_hud_mode_farm(self):
+        if self._current_hud_bot_mode() == "FARM":
+            self._on_hud_mode_pause()
+            return
         self._close_hud_drawer()
         self._kafra_requested = False
+        self._kafra_cycle = None
+        self._minimap_goal = None
+        self.manual_nav_goal = None
+        self.nav_goal = None
+        self._travel_goal_pending = None
+        self.auto_farm = True
         self._hud_bot_mode = "FARM"
+        self._resume_hud_automation()
         ctrl = getattr(self, "_net_farm_controller", None)
         if ctrl is not None:
             ctrl.set_mode("FARM")
-        self._resume_hud_automation()
         self._update_hud_play()
 
     def _on_hud_mode_kafra(self):
@@ -2171,23 +2340,37 @@ class OverlayHudMixin:
         if in_kafra:
             self._kafra_requested = False
             self._kafra_cycle = None
+            self._hud_bot_mode = "IDLE"
             if ctrl is not None:
-                ctrl.set_mode("KAFRA")  # alterna de volta ao modo anterior
+                ctrl.set_mode("IDLE")
             self._update_hud_play()
             return
+        self._minimap_goal = None
+        self.manual_nav_goal = None
+        self.nav_goal = None
+        self._travel_goal_pending = None
+        self._hud_bot_mode = "KAFRA"
         self._request_kafra_storage()
         if not self._automation_running:
             self._set_hud_running(True)
         else:
             self._sync_net_farm_controller()
+        ctrl = getattr(self, "_net_farm_controller", None)
+        if ctrl is not None:
+            ctrl.trigger_kafra_storage(return_to_farm=False)
         self._update_hud_play()
 
     def _on_hud_mode_pause(self):
         self._kafra_requested = False
-        self._hud_bot_mode = "PAUSED"
+        self._kafra_cycle = None
+        self._minimap_goal = None
+        self.manual_nav_goal = None
+        self.nav_goal = None
+        self._travel_goal_pending = None
+        self._hud_bot_mode = "IDLE"
         ctrl = getattr(self, "_net_farm_controller", None)
         if ctrl is not None:
-            ctrl.set_mode("PAUSED")
+            ctrl.set_mode("IDLE")
         self._set_hud_running(False)
         self._update_hud_play()
 
@@ -2315,7 +2498,7 @@ class OverlayHudMixin:
                     self._finish_hud_edit()
                     self._dismiss_hud_choice()
                     self._close_hud_submenu()
-                    if self._automation_running and self._hud_mouse_pause_var.get():
+                    if self._automation_running and self.filters_config.get("hud_pause_on_click", False):
                         self._set_hud_running(False)
                         print("[Automação] Pausada por clique manual. Use Play para retomar.", flush=True)
                     self._hud_manual_clicks.clear()
@@ -2341,13 +2524,13 @@ class OverlayHudMixin:
                         if which == "A":
                             self._patrol_ax_var.set(str(cx))
                             self._patrol_ay_var.set(str(cy))
-                            self._save_hud_setting("patrol_ab_point_a", [cx, cy])
+                            self.filters_config["patrol_ab_point_a"] = [cx, cy]
                             self._patrol_ab_recording = "B"
                             self._patrol_ab_status_var.set(f"Ponto A salvo ({cx}, {cy})! Vá ao Ponto B e pressione Espaço 2x.")
                         else:
                             self._patrol_bx_var.set(str(cx))
                             self._patrol_by_var.set(str(cy))
-                            self._save_hud_setting("patrol_ab_point_b", [cx, cy])
+                            self.filters_config["patrol_ab_point_b"] = [cx, cy]
                             self._patrol_ab_recording = None
                             self._patrol_ab_status_var.set(f"Pontos A e B gravados! B=({cx}, {cy}).")
                             self._sync_net_farm_controller()
@@ -2624,6 +2807,12 @@ class OverlayHudMixin:
             if choice is None:
                 return
         print("[Tray] Encerrando Ragnalok...", flush=True)
+        try:
+            from graceful_shutdown import request_graceful_shutdown
+            if request_graceful_shutdown("TRAY_EXIT"):
+                return
+        except Exception:
+            pass
         if stop_event is not None:
             stop_event.set()
         try:
@@ -2739,7 +2928,7 @@ class OverlayHudMixin:
         if not current_map:
             return
         terrain = getattr(self.feed, "terrain", None)
-        gat = terrain.for_map(current_map) if terrain else None
+        gat = terrain.for_map(current_map, blocking=False) if terrain else None
         if gat and not gat.is_walkable(rx, ry):
             nearby = ((rx + dx, ry + dy) for dx in range(-4, 5) for dy in range(-4, 5))
             walkable = (cell for cell in nearby if gat.is_walkable(*cell))

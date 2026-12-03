@@ -37,7 +37,7 @@ from rathena_terrain import (
     find_map_route,
     world_to_cell,
 )
-from win32_cam_reader import RagexeCameraReader, cell_to_world, world_to_screen
+from win32_cam_reader import RagexeCameraReader, cell_to_world, world_to_cell, world_to_screen
 
 # ── Registro da Última Sessão (session.log) ──
 class _SessionLogTee:
@@ -118,10 +118,11 @@ def init_session_logging(log_path="session.log"):
         print(f"[Aviso] Não foi possível criar '{log_path}': {exc}", flush=True)
         return
 
-    try:
-        faulthandler.enable(log_file)
-    except Exception:
-        pass
+    if sys.platform != "win32" or os.environ.get("RAGNALOK_FAULTHANDLER") == "1":
+        try:
+            faulthandler.enable(log_file)
+        except Exception:
+            pass
 
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     header = (
@@ -526,14 +527,15 @@ class ScreenObject:
 
 @dataclass
 class EntityOverlayLabel:
-    x: int
-    y: int
+    x: float
+    y: float
     text: str
     color: str
     amount: int
     fixed: bool = False
     outline: str | None = None
     bold_border: bool = False
+    key: str = ""
 
 
 @dataclass(frozen=True)
@@ -631,6 +633,65 @@ kernel32.SetLastError.restype = None
 
 kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
 kernel32.OpenProcess.restype = wintypes.HANDLE
+
+kernel32.ReadProcessMemory.argtypes = (
+    wintypes.HANDLE,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    ctypes.c_size_t,
+    ctypes.POINTER(ctypes.c_size_t),
+)
+kernel32.ReadProcessMemory.restype = wintypes.BOOL
+
+kernel32.VirtualQueryEx.argtypes = (
+    wintypes.HANDLE,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    ctypes.c_size_t,
+)
+kernel32.VirtualQueryEx.restype = ctypes.c_size_t
+
+
+class _OVERLAY_MEMORY_BASIC_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("BaseAddress", ctypes.c_void_p),
+        ("AllocationBase", ctypes.c_void_p),
+        ("AllocationProtect", wintypes.DWORD),
+        ("PartitionId", wintypes.WORD),
+        ("RegionSize", ctypes.c_size_t),
+        ("State", wintypes.DWORD),
+        ("Protect", wintypes.DWORD),
+        ("Type", wintypes.DWORD),
+    ]
+
+
+def _is_remote_ptr_readable(handle: int | None, addr: int | None, size: int = 64) -> bool:
+    """Valida via VirtualQueryEx se o ponteiro remoto está em região MEM_COMMIT legível."""
+    if not handle or not addr or addr < 0x10000 or size <= 0 or (addr + size) > 0x7FFFFFFF:
+        return False
+    mbi = _OVERLAY_MEMORY_BASIC_INFORMATION()
+    mbi_size = ctypes.sizeof(mbi)
+    cur = int(addr)
+    end = cur + int(size)
+    while cur < end:
+        try:
+            res = kernel32.VirtualQueryEx(handle, ctypes.c_void_p(cur), ctypes.byref(mbi), mbi_size)
+        except Exception:
+            return False
+        if res != mbi_size or int(mbi.State or 0) != 0x1000:  # MEM_COMMIT
+            return False
+        prot = int(mbi.Protect or 0)
+        if (prot & 0x101) != 0 or (prot & 0xFF) not in (0x02, 0x04, 0x08, 0x20, 0x40, 0x80):
+            return False
+        base_addr = int(mbi.BaseAddress or 0)
+        reg_size = int(mbi.RegionSize or 0)
+        if reg_size <= 0 or base_addr + reg_size <= cur:
+            return False
+        cur = base_addr + reg_size
+    return True
+
+kernel32.GetConsoleWindow.argtypes = ()
+kernel32.GetConsoleWindow.restype = wintypes.HWND
 
 try:
     kernel32.QueryFullProcessImageNameW.argtypes = (
@@ -792,11 +853,24 @@ class CameraTracker:
         self._cam_reader_stop = None
         self._cached_cam_state = None
         self._last_logged_ram_mode = None
-        self.attach_win32_camera(self.pid)
-
+        self._relock_enabled_fn = None
         self.on_map_change(getattr(world, "map", None))
         if self.world is not None:
             self.world.on_map_change_callback = self._queue_map_change
+            self.world.on_camera_relock_callback = self._on_world_camera_relock
+        self.attach_win32_camera(self.pid)
+
+    def _on_world_camera_relock(self, reason: str, delay_s: float = 0.45):
+        # Only actual map-transfer opcodes should invalidate pointers; never pause during walking/0x007D.
+        if reason not in ("0x0091", "0x0092", "0x0AC7"):
+            return
+        if callable(self._relock_enabled_fn) and not self._relock_enabled_fn():
+            return
+        cam = getattr(self, "_win32_cam", None)
+        if cam is not None and hasattr(cam, "schedule_relock"):
+            cam.schedule_relock(delay_s=min(float(delay_s), 0.25), invalidate=True)
+        self._cached_cam_state = None
+        self.using_ram_matrix = False
 
     def _queue_map_change(self, map_base, map_gat=None):
         self._pending_map = map_base or map_gat or ""
@@ -827,19 +901,102 @@ class CameraTracker:
         self._win32_cam = cam_reader
         stop_ev = Event()
         self._cam_reader_stop = stop_ev
+        world = self.world
+
+        def map_ready(map_name):
+            return bool(
+                map_name
+                and world is not None
+                and map_name == world.map == self.current_map
+                and self._pending_map is None
+                and not getattr(self, "_map_loading", False)
+                and not world.is_map_loading
+            )
 
         def _cam_reader_loop():
+            try:
+                _k32_local = ctypes.WinDLL("kernel32", use_last_error=True)
+                _k32_local.GetCurrentThread.argtypes = []
+                _k32_local.GetCurrentThread.restype = wintypes.HANDLE
+                _k32_local.SetThreadPriority.argtypes = [wintypes.HANDLE, ctypes.c_int]
+                _k32_local.SetThreadPriority.restype = wintypes.BOOL
+                _k32_local.SetThreadPriority(_k32_local.GetCurrentThread(), -1)  # THREAD_PRIORITY_BELOW_NORMAL
+            except Exception:
+                pass
             was_locked = False
             while not stop_ev.is_set():
                 if self._win32_cam is not cam_reader:
                     break
-                viewport = self._viewport_provider() if self._viewport_provider else None
+                if not map_ready(self.current_map):
+                    self._cached_cam_state = None
+                    self.using_ram_matrix = False
+                    stop_ev.wait(0.10)
+                    continue
+                ram_locked = bool(getattr(cam_reader, "is_locked", False))
                 try:
-                    state = cam_reader.read_camera_state(viewport=viewport)
+                    relock_allowed = True if not callable(self._relock_enabled_fn) else bool(self._relock_enabled_fn())
                 except Exception:
+                    relock_allowed = False
+                if not ram_locked and not relock_allowed:
+                    self._cached_cam_state = None
+                    self.using_ram_matrix = False
+                    stop_ev.wait(0.25)
+                    continue
+                if ram_locked:
+                    h_proc = getattr(cam_reader, "_handle", None)
+                    vm_va = getattr(cam_reader, "_view_matrix_va", None)
+                    if not _is_remote_ptr_readable(h_proc, vm_va, 64):
+                        try:
+                            cam_reader._reset_pointers()
+                        except Exception:
+                            pass
+                        self._cached_cam_state = None
+                        self.using_ram_matrix = False
+                        stop_ev.wait(0.10)
+                        continue
+                try:
+                    viewport = self._viewport_provider() if self._viewport_provider else None
+                except Exception:
+                    viewport = None
+                map_name = None
+                p_cell = None
+                m_cells: list[tuple[float, float]] = []
+                if world is not None:
+                    try:
+                        map_name, pl, ents = world.snapshot()
+                        if pl is not None:
+                            p_cell = pl.cell(time.perf_counter())
+                            if p_cell is not None and all(math.isfinite(v) for v in p_cell):
+                                now_pc = time.perf_counter()
+                                for (k, _eid), ent in ents:
+                                    if k == "mob":
+                                        mc = ent.track.cell(now_pc)
+                                        if mc is not None and math.hypot(mc[0] - p_cell[0], mc[1] - p_cell[1]) <= 20.0:
+                                            m_cells.append(mc)
+                    except Exception:
+                        pass
+                map_sz = self._current_map_size()
+                state = None
+                if (
+                    viewport is not None and p_cell is not None and all(math.isfinite(v) for v in p_cell)
+                    and not stop_ev.is_set() and self._win32_cam is cam_reader and map_ready(map_name)
+                ):
+                    try:
+                        state = cam_reader.read_camera_state(
+                            viewport=viewport,
+                            player_cell=p_cell,
+                            nearby_mob_cells=m_cells,
+                            map_size=map_sz,
+                        )
+                    except Exception:
+                        state = None
+                if stop_ev.is_set() or self._win32_cam is not cam_reader:
+                    break
+                if not map_ready(map_name):
                     state = None
-                if state:
+                if isinstance(state, dict) and state.get("view_proj") is not None:
                     self._cached_cam_state = state
+                    self.using_ram_matrix = True
                     if not was_locked:
                         was_locked = True
                         print(
@@ -852,14 +1009,24 @@ class CameraTracker:
                         was_locked = False
                         print("[Camera] Leitura RAM pausada (aguardando Ragexe.exe/mapa).", flush=True)
                     self._cached_cam_state = None
-                    stop_ev.wait(0.25)
+                    self.using_ram_matrix = False
+                    stop_ev.wait(0.10)
 
-        Thread(target=_cam_reader_loop, name="camera-win32-reader", daemon=True).start()
+        t = Thread(target=_cam_reader_loop, name="camera-win32-reader", daemon=True)
+        self._cam_reader_thread = t
+        t.start()
 
     def close_win32_camera(self):
         prev_stop = getattr(self, "_cam_reader_stop", None)
         if prev_stop is not None:
             prev_stop.set()
+        prev_thread = getattr(self, "_cam_reader_thread", None)
+        if prev_thread is not None and prev_thread.is_alive():
+            try:
+                prev_thread.join(timeout=0.25)
+            except Exception:
+                pass
+            self._cam_reader_thread = None
         cam_reader = getattr(self, "_win32_cam", None)
         if cam_reader is not None:
             try:
@@ -909,9 +1076,44 @@ class CameraTracker:
                 return (float("nan"), float("nan"))
             return (pt[0] * inv_w, pt[1] * inv_h)
 
+        def project_world(wx, wy, wz, sprite_z=0.0):
+            pt = world_to_screen(float(wx), float(wy) - float(sprite_z), float(wz), view_proj, vp_w, vp_h)
+            if pt is None:
+                return (float("nan"), float("nan"))
+            return (pt[0] * inv_w, pt[1] * inv_h)
+
+        project.world = project_world
         project.using_view_proj = True
         project.zoom_scale = 1.0
         return project
+
+    def get_player_cell_from_ram(self) -> tuple[float, float] | None:
+        cam_state = self._cached_cam_state
+        if not cam_state:
+            return None
+        pos = cam_state.get("player_world_pos")
+        map_size = self._current_map_size()
+        if pos is None or map_size is None:
+            return None
+        return world_to_cell(pos[0], pos[2], map_size)
+
+    def get_actor_ram_pos(
+        self, entity_id: int | None, gid: int | None = None
+    ) -> tuple[tuple[float, float, float], tuple[float, float]] | None:
+        """Return ((wx, wy, wz), (fx, fy)) from RAM CWorld::m_actorList if available."""
+        cam_state = self._cached_cam_state
+        if not cam_state:
+            return None
+        actors = cam_state.get("actor_world_positions")
+        if not actors:
+            return None
+        pos = (actors.get(entity_id) if entity_id else None) or (actors.get(gid) if gid else None)
+        if pos is None:
+            return None
+        map_size = self._current_map_size()
+        if map_size is None:
+            return None
+        return pos, world_to_cell(pos[0], pos[2], map_size)
 
     def drain_mouse_events(self):
         if self._pending_map is not None:
@@ -944,14 +1146,42 @@ class CameraTracker:
                     ("dwExtraInfo", ctypes.c_size_t),
                 ]
 
+            my_pid = os.getpid()
+            try:
+                console_hwnd = kernel32.GetConsoleWindow()
+            except Exception:
+                console_hwnd = 0
+
+            def _is_game_or_hud_foreground(fg_hwnd) -> bool:
+                if not fg_hwnd or (console_hwnd and fg_hwnd == console_hwnd):
+                    return False
+                if self.target_hwnd and fg_hwnd == self.target_hwnd:
+                    return True
+                try:
+                    fg_pid = wintypes.DWORD(0)
+                    u32.GetWindowThreadProcessId(fg_hwnd, ctypes.byref(fg_pid))
+                    if fg_pid.value and (fg_pid.value == my_pid or (self.pid and fg_pid.value == self.pid)):
+                        return True
+                except Exception:
+                    pass
+                if callable(self._game_has_focus):
+                    try:
+                        return bool(self._game_has_focus())
+                    except Exception:
+                        pass
+                return False
+
             def _wheel_proc(nCode, wParam, lParam):
                 if nCode >= 0 and lParam:
                     try:
+                        fg = u32.GetForegroundWindow()
+                        if not _is_game_or_hud_foreground(fg):
+                            return u32.CallNextHookEx(self._wheel_hook, nCode, wParam, lParam)
                         ms = ctypes.cast(lParam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
                         if not ms.flags & 0x01 and wParam in (0x0201, 0x0204, 0x0207, 0x020B):
                             self._mouse_click_events.append((
                                 ms.pt.x, ms.pt.y, wParam == 0x0201,
-                                time.monotonic(), u32.GetForegroundWindow(),
+                                time.monotonic(), fg,
                                 bool(u32.GetAsyncKeyState(0x11) & 0x8000),
                             ))
                     except Exception:
@@ -1245,6 +1475,14 @@ def create_layered_overlay_window() -> int:
         u32.DefWindowProcW.restype = ctypes.c_longlong
 
         def _wndproc(hwnd, msg, wparam, lparam):
+            if msg == 0x0010:  # WM_CLOSE
+                from graceful_shutdown import request_graceful_shutdown
+                request_graceful_shutdown("WM_CLOSE")
+                return 0
+            if msg == 0x0011:  # WM_QUERYENDSESSION
+                from graceful_shutdown import request_graceful_shutdown
+                request_graceful_shutdown("WM_QUERYENDSESSION")
+                return 0
             if msg == 0x0014:  # WM_ERASEBKGND
                 return 1
             return u32.DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -1759,25 +1997,32 @@ class OverlayGdiMixin:
                     return "Interagindo", "#a78bfa"
             if getattr(self, "_net_farm_controller", None) is not None:
                 try:
-                    nf_state = self._net_farm_controller.get_status().get("state")
+                    nf = self._net_farm_controller.get_status()
                 except Exception:
-                    nf_state = None
-                if nf_state == "KAFRA_STORAGE":
-                    return "KAFRA", "#38bdf8"
+                    nf = {}
+                nf_mode = nf.get("mode")
+                nf_sub = nf.get("substate") or nf.get("state")
+                nf_state = nf.get("state")
+                if nf_mode == "GOTO" or nf_state in ("NAV", "NAVIGATING"):
+                    tc = nf.get("goto_target") or nf.get("target_cell")
+                    if tc and len(tc) >= 2:
+                        return f"GOTO ({tc[0]}, {tc[1]})", "#fbbf24"
+                    return "GOTO", "#fbbf24"
+                if nf_mode == "RETURNING" or nf_state in ("RETURN_MAP", "RETURNING"):
+                    rmap = nf.get("return_map")
+                    return (f"Retornando para {rmap}" if rmap else "Retornando"), "#4ade80"
+                if nf_state == "KAFRA_STORAGE" or nf_mode == "KAFRA":
+                    return f"KAFRA ({nf_sub or 'KAFRA'})", "#38bdf8"
+                if nf_state == "DEAD":
+                    return "DEAD", "#f87171"
                 if nf_state == "FLEE":
                     return "FLEE", "#facc15"
                 if nf_state == "REST":
                     return "REST", "#a78bfa"
-                if nf_state == "COMBAT":
-                    return "COMBAT", "#fb923c"
-                if nf_state == "LOOT":
-                    return "LOOT", "#fbbf24"
-                if nf_state == "PATROL":
-                    return "PATROL", "#38bdf8"
-                if nf_state == "RETURN_MAP":
-                    return "RETURN_MAP", "#4ade80"
-                if nf_state == "DEAD":
-                    return "DEAD", "#f87171"
+                if nf_mode == "FARM" or nf_state in ("COMBAT", "LOOT", "PATROL", "EXPLORE"):
+                    return f"FARM ({nf_sub or 'WALKING'})", "#4ade80"
+                if nf_mode in ("IDLE", "PAUSED") or nf_state in ("IDLE", "PAUSED"):
+                    return "IDLE", "#94a3b8"
             if engagement := self._engagement:
                 kind = engagement["key"][0]
                 phase = engagement["phase"]
@@ -1876,7 +2121,11 @@ class OverlayGdiMixin:
                 "COMBAT": "#fb923c",
                 "LOOT": "#4ade80",
                 "PATROL": "#38bdf8",
+                "EXPLORE": "#38bdf8",
+                "NAVIGATING": "#a78bfa",
+                "RETURNING": "#4ade80",
                 "RETURN_MAP": "#4ade80",
+                "IDLE": "#94a3b8",
                 "DEAD": "#f87171",
             }
             if retreating:
@@ -1904,7 +2153,7 @@ class OverlayGdiMixin:
             splash_mob = getattr(self.feed, "world", None)
             splash_mob = splash_mob.entity("mob", self._locked_farm_target_id) if splash_mob else None
             if splash_mob is not None:
-                tx, ty = map(round, splash_mob.track.cell(moment))
+                tx, ty = splash_mob.track.cell(moment)
                 corners = [(tx - 1.5, ty - 1.5), (tx + 1.5, ty - 1.5),
                            (tx + 1.5, ty + 1.5), (tx - 1.5, ty + 1.5)]
                 outline = [pixels(cell, 0.5) for cell in corners + corners[:1]]
@@ -1916,7 +2165,7 @@ class OverlayGdiMixin:
             label, color = status
             point = pixels(player_cell, 15.0)
             if point and 0 <= point[0] < width and 0 <= point[1] < height:
-                return round(point[0]), max(12, round(point[1]) - 10), label, color
+                return float(point[0]), max(12.0, float(point[1]) - 10.0), label, color
 
     def _draw_player_route(self, path, target, player_cell, pixels, width, height, color, *, preserve_color=False):
         if path:
@@ -1944,11 +2193,12 @@ class OverlayGdiMixin:
             if start := pixels(player_cell):
                 self.canvas_pool.get_line(*start, x, y, fill=color, width=2, dash=())
         if 0 <= x < width and 0 <= y < height:
-            self.canvas_pool.get_oval(x - 7, y - 7, x + 7, y + 7, outline=color, width=2, fill="", dash=())
-            if self._minimap_goal and not isinstance(target, ScreenObject):
-                gx, gy = self._minimap_goal[1], self._minimap_goal[2]
-                self.canvas_pool.get_oval(x - 11, y - 11, x + 11, y + 11, outline="#A78BFA", width=1, fill="", dash=(3, 2))
-                self.canvas_pool.get_text(x, y - 16, text=f"MiniMap ({gx}, {gy})", fill="#DDD6FE", font=("Segoe UI", 9, "bold"))
+            if not isinstance(target, ScreenObject):
+                self.canvas_pool.get_oval(x - 7, y - 7, x + 7, y + 7, outline=color, width=2, fill="", dash=())
+                if self._minimap_goal:
+                    gx, gy = self._minimap_goal[1], self._minimap_goal[2]
+                    self.canvas_pool.get_oval(x - 11, y - 11, x + 11, y + 11, outline="#A78BFA", width=1, fill="", dash=(3, 2))
+                    self.canvas_pool.get_text(x, y - 16, text=f"MiniMap ({gx}, {gy})", fill="#DDD6FE", font=("Segoe UI", 9, "bold"))
 
     def _project_ground_polygon(self, project, fx, fy, radius_cells, width, height, *, segments=12, z_off=0.05):
         """Projeta um polígono 3D plano no terreno (.gat) ao redor do pé da entidade."""
@@ -1963,6 +2213,36 @@ class OverlayGdiMixin:
                 return None
             pts.append((res[0] * width, res[1] * height))
         return pts
+
+    def _draw_neon_3d_box(
+        self, surf, project, fx, fy, radius_cells, height_cells,
+        outer_color, inner_color, width, height, *,
+        segments=4, outer_width=4.0, inner_width=1.4, fill_color=None,
+    ):
+        """Renderiza um prisma/caixa 3D wireframe com efeito neon em dois passes (brilho externo + núcleo)."""
+        base_pts = self._project_ground_polygon(
+            project, fx, fy, radius_cells, width, height, segments=segments, z_off=0.05,
+        )
+        top_pts = self._project_ground_polygon(
+            project, fx, fy, radius_cells, width, height, segments=segments, z_off=0.05 + height_cells,
+        )
+        if not base_pts:
+            return False
+        if fill_color:
+            surf.draw_polygon(base_pts, outline=None, fill=fill_color)
+        # Pass 1: brilho externo semi-transparente
+        surf.draw_polygon(base_pts, outline=outer_color, width=outer_width)
+        if top_pts and len(top_pts) == len(base_pts):
+            surf.draw_polygon(top_pts, outline=outer_color, width=outer_width)
+            for b_pt, t_pt in zip(base_pts, top_pts):
+                surf.draw_line((b_pt, t_pt), outer_color, width=outer_width)
+        # Pass 2: núcleo neon brilhante
+        surf.draw_polygon(base_pts, outline=inner_color, width=inner_width)
+        if top_pts and len(top_pts) == len(base_pts):
+            surf.draw_polygon(top_pts, outline=inner_color, width=inner_width)
+            for b_pt, t_pt in zip(base_pts, top_pts):
+                surf.draw_line((b_pt, t_pt), inner_color, width=inner_width)
+        return True
 
     def _build_frame_projector(self, snapshot):
         camera = getattr(self.feed, "camera", None)
@@ -1988,7 +2268,8 @@ class OverlayGdiMixin:
         return camera.projector(snapshot.viewport, cam_pos, height_fn), player_cell
 
     def _draw_overlay_label(self, width, height, occupied, x, y, label, color, *,
-                            font_size=8, padding=(4, 2), outline=None, fixed=False, border_width=1.0):
+                            font_size=8, padding=(4, 2), outline=None, fixed=False, border_width=1.0,
+                            cache_key=None, seen_label_keys=None):
         margin, gap = 2, 3
         pad_x, pad_y = padding
         surf = getattr(self.canvas_pool, "surface", None)
@@ -2036,6 +2317,19 @@ class OverlayGdiMixin:
                         break
             if top is None:
                 return
+
+        if cache_key:
+            cache = getattr(self, "_label_pos_cache", None)
+            if cache is None:
+                cache = {}
+                self._label_pos_cache = cache
+            if seen_label_keys is not None:
+                seen_label_keys.add(cache_key)
+            prev = cache.get(cache_key)
+            if prev is not None and math.hypot(left - prev[0], top - prev[1]) <= 0.75:
+                left, top = prev
+            else:
+                cache[cache_key] = (left, top)
 
         right, bottom = left + box_width, top + box_height
         insort(occupied, (top, bottom, left, right))
@@ -2219,12 +2513,58 @@ class OverlayGdiMixin:
             or (world is not None and (not getattr(world, "map", None) or self._is_map_loading()))
         )
         if not self._overlay_visible or in_npc_dialog or no_active_map or getattr(self, "_game_hidden", False):
+            self._last_gdi_frame_sig = None
+            if snapshot.viewport:
+                self.canvas_pool.set_viewport(snapshot.viewport)
+                self.canvas_pool.begin_frame()
+                self.canvas_pool.end_frame()
             self._position_render_window(None)
             return True
         if not self._position_render_window(snapshot.viewport):
+            self._last_gdi_frame_sig = None
             self.canvas_pool.hide_all()
             return False
         self.canvas_pool.set_viewport(snapshot.viewport)
+
+        nf_status = None
+        nf_ctrl = getattr(self, "_net_farm_controller", None)
+        if nf_ctrl is not None:
+            try:
+                nf_status = nf_ctrl.get_status()
+            except Exception:
+                nf_status = None
+        camera_obj = getattr(self.feed, "camera", None)
+        cam_state = getattr(camera_obj, "_cached_cam_state", None) if camera_obj is not None else None
+        cam_vp = cam_state.get("view_proj") if isinstance(cam_state, dict) else None
+        cam_sig = tuple(round(v, 3) for v in cam_vp) if cam_vp else (
+            round(float(getattr(camera_obj, "yaw", 0.0)), 3),
+            round(float(getattr(camera_obj, "pitch", 0.0)), 3),
+            round(float(getattr(camera_obj, "zoom", 0.0)), 3),
+        )
+        p_cell_raw = snapshot.player_cell
+        p_sig = (round(float(p_cell_raw[0]), 2), round(float(p_cell_raw[1]), 2)) if p_cell_raw else None
+        objs_sig = tuple(
+            (
+                item.key,
+                round(float(getattr(item, "u", 0.0)), 4),
+                round(float(getattr(item, "v", 0.0)), 4),
+            )
+            for item in (snapshot.objects or ())
+        )
+        nf_sig = (
+            (nf_status.get("state"), nf_status.get("target_id"), nf_status.get("target_cell"), len(nf_status.get("path") or ()))
+            if isinstance(nf_status, dict)
+            else None
+        )
+        frame_sig = (snapshot.viewport, getattr(snapshot, "map", None), p_sig, cam_sig, objs_sig, nf_sig)
+        now_pc = time.perf_counter()
+        if (
+            frame_sig == getattr(self, "_last_gdi_frame_sig", None)
+            and (now_pc - getattr(self, "_last_gdi_draw_ts", 0.0)) < 0.25
+        ):
+            return True
+        self._last_gdi_frame_sig = frame_sig
+        self._last_gdi_draw_ts = now_pc
 
         _, _, width, height = snapshot.viewport
         self.canvas_pool.begin_frame()
@@ -2235,9 +2575,12 @@ class OverlayGdiMixin:
         drawn_count = 0
         groups = collections.defaultdict(list)
         wall_now = time.time()
-        player_cell_draw = snapshot.player_cell or player_cell_proj or (
-            snapshot.player.cell(snapshot.frame_time or time.perf_counter()) if snapshot.player else None
+        live_player_cell = (
+            snapshot.player.cell(snapshot.frame_time or time.perf_counter())
+            if snapshot.player
+            else None
         )
+        player_cell_draw = live_player_cell or snapshot.player_cell or player_cell_proj
         nf_target_id = None
         if getattr(self, "_net_farm_controller", None) is not None:
             try:
@@ -2246,7 +2589,11 @@ class OverlayGdiMixin:
                 nf_target_id = None
         drop_bl_set = {str(x).strip().lower() for x in getattr(self, "drop_blacklist", ()) if x}
 
+        seen_entity_keys = set()
         for item in (snapshot.objects if frame_project is not None else ()):
+            if item.key in seen_entity_keys:
+                continue
+            seen_entity_keys.add(item.key)
             if item.kind == "mob" and not (self._show_mobs.get() if hasattr(self, "_show_mobs") else True):
                 continue
             if item.kind == "drop" and not (self._show_drops.get() if hasattr(self, "_show_drops") else True):
@@ -2261,8 +2608,8 @@ class OverlayGdiMixin:
             anchor_uv = item.get_anchor()
             if not (all(math.isfinite(v) for v in anchor_uv) and math.isfinite(item.u) and math.isfinite(item.v)):
                 continue
-            ax, ay = round(anchor_uv[0] * width), round(anchor_uv[1] * height)
-            cx, cy = round(item.u * width), round(item.v * height)
+            ax, ay = anchor_uv[0] * width, anchor_uv[1] * height
+            cx, cy = item.u * width, item.v * height
             if 0 <= cx < width and 0 <= cy < height:
                 drawn_count += 1
             elif 0 <= ax < width and 0 <= ay < height:
@@ -2331,7 +2678,7 @@ class OverlayGdiMixin:
                     color = "#94A3B8"
                     badge_outline = "#64748B"
                     label = f"🔒 Outro Player · {label}"
-                elif color_by_rarity:
+                elif color_by_rarity and item_cat in ("card", "equipment"):
                     color = rarity_color
                     badge_outline = "#FFFFFF" if item_cat == "card" else rarity_color
                     bold_border = is_rare_or_card
@@ -2341,15 +2688,14 @@ class OverlayGdiMixin:
                     bold_border = True
                 elif tier == 3:
                     label = f"[T3] {label}"
-                    color = "#4ADE80" if item.ownership == "MINE" else ("#F87171" if retrying else "#94A3B8")
+                    color = "#CCFF00" if item.ownership == "MINE" else ("#F87171" if retrying else "#94A3B8")
                 else:
-                    if item.ownership == "MINE":
-                        color = "#4ADE80"
-                    elif retrying:
+                    if retrying:
                         color = "#F87171"
                     else:
-                        color = "#FBBF24"
+                        color = "#CCFF00"
 
+                poly = None
                 if has_cell and surf is not None:
                     poly = self._project_ground_polygon(
                         frame_project, item.cell_x, item.cell_y, 0.45, width, height, segments=4, z_off=0.1,
@@ -2362,69 +2708,79 @@ class OverlayGdiMixin:
                     radius = LOOT_CLICK_RADIUS
                     self.canvas_pool.get_oval(cx - radius, cy - radius, cx + radius, cy + radius,
                                               outline="#4ADE80", width=3)
-                else:
+                elif not poly:
                     self.canvas_pool.get_oval(ax - 3, ay - 3, ax + 3, ay + 3, outline=color, fill=color, width=1)
             elif item.kind == "warp":
-                color = "#22D3EE"
+                color = "#D400FF"
                 if has_cell and surf is not None:
                     poly = self._project_ground_polygon(
                         frame_project, item.cell_x, item.cell_y, 0.85, width, height, segments=14, z_off=0.1,
                     )
                     if poly:
-                        surf.draw_polygon(poly, outline="#22D3EE", fill="#2606B6D4", width=2.0)
+                        surf.draw_polygon(poly, outline="#66D400FF", fill="#26D400FF", width=3.8)
+                        surf.draw_polygon(poly, outline="#D400FF", fill=None, width=1.6)
                 else:
-                    self.canvas_pool.get_oval(ax - 9, ay - 9, ax + 9, ay + 9, outline="#22D3EE", width=2, dash=(3, 3))
+                    self.canvas_pool.get_oval(ax - 9, ay - 9, ax + 9, ay + 9, outline="#D400FF", width=2, dash=(3, 3))
             elif item.kind == "npc":
-                color, _ = npc_colors(item.catalog_id, item.name)
-                if color == "#94a3b8":
-                    color = "#38BDF8"
+                color = "#00FF88"
                 if has_cell and surf is not None:
                     poly = self._project_ground_polygon(
                         frame_project, item.cell_x, item.cell_y, 0.55, width, height, segments=10, z_off=0.05,
                     )
                     if poly:
-                        surf.draw_polygon(poly, outline=color, fill="#2238BDF8", width=1.6)
+                        surf.draw_polygon(poly, outline="#6600FF88", fill="#2200FF88", width=3.4)
+                        surf.draw_polygon(poly, outline="#00FF88", fill=None, width=1.4)
                 else:
-                    self.canvas_pool.get_oval(ax - 5, ay - 5, ax + 5, ay + 5, outline=color, width=1.5)
+                    self.canvas_pool.get_oval(ax - 5, ay - 5, ax + 5, ay + 5, outline="#00FF88", width=1.5)
             elif item.kind == "player":
-                near_player = (
-                    player_cell_draw is not None and has_cell
-                    and math.hypot(item.cell_x - player_cell_draw[0], item.cell_y - player_cell_draw[1]) <= 4.0
-                )
-                color = "#F59E0B" if near_player else "#2DD4BF"
+                color = "#00F0FF"
                 if has_cell and surf is not None:
                     poly = self._project_ground_polygon(
                         frame_project, item.cell_x, item.cell_y, 0.50, width, height, segments=8, z_off=0.05,
                     )
                     if poly:
-                        surf.draw_polygon(poly, outline=color, fill="#222DD4BF", width=1.8 if near_player else 1.3)
+                        surf.draw_polygon(poly, outline="#6600F0FF", fill="#2200F0FF", width=3.4)
+                        surf.draw_polygon(poly, outline="#00F0FF", fill=None, width=1.4)
                 else:
-                    self.canvas_pool.get_oval(ax - 5, ay - 5, ax + 5, ay + 5, outline=color, width=1.5)
+                    self.canvas_pool.get_oval(ax - 5, ay - 5, ax + 5, ay + 5, outline="#00F0FF", width=1.5)
             else:
                 active_mob_gid = self._locked_mob_gid if self._locked_mob_gid is not None else nf_target_id
                 is_locked_mob = (active_mob_gid is not None and item.key == f"mob:{active_mob_gid}")
                 if item.destination_uv is not None:
-                    dx, dy = round(item.destination_uv[0] * width), round(item.destination_uv[1] * height)
-                    trail_color = "#D99441" if is_locked_mob else "#D28B7E"
+                    dx, dy = item.destination_uv[0] * width, item.destination_uv[1] * height
+                    trail_color = "#FFD700" if item.is_mvp else ("#FFA500" if is_locked_mob else "#FF2A55")
                     self.canvas_pool.get_line(ax, ay, dx, dy, fill=trail_color, width=1)
                     if 0 <= dx < width and 0 <= dy < height:
                         self.canvas_pool.get_oval(dx - 2, dy - 2, dx + 2, dy + 2,
                                                   fill=trail_color, outline="", width=0, dash=())
                 if item.is_mvp:
-                    color = "#F43F5E"
+                    color = "#FFD700"
+                    outer_glow = "#88FFB800"
+                    fill_c = "#30FFD700"
                     label = f"[MVP] {label}"
                 elif is_locked_mob:
-                    color = "#FFA500"
+                    color = "#FF2A55"
+                    outer_glow = "#90FF6B00"
+                    fill_c = "#30FF2A55"
                 else:
-                    color = "#FFA294"
+                    color = "#FF2A55"
+                    outer_glow = "#70FF2A55"
+                    fill_c = "#1EFF2A55"
                 if has_cell and surf is not None:
-                    poly = self._project_ground_polygon(
-                        frame_project, item.cell_x, item.cell_y, 0.55 if is_locked_mob else 0.45,
-                        width, height, segments=10, z_off=0.05,
-                    )
-                    if poly:
-                        fill_c = "#38FFA500" if is_locked_mob else ("#38F43F5E" if item.is_mvp else "#1EFFA294")
-                        surf.draw_polygon(poly, outline=color, fill=fill_c, width=2.0 if is_locked_mob else 1.4)
+                    if item.is_mvp:
+                        pulse = 0.72 + 0.12 * math.sin(wall_now * 6.0)
+                        self._draw_neon_3d_box(
+                            surf, frame_project, item.cell_x, item.cell_y,
+                            pulse, 2.6, outer_glow, color, width, height,
+                            segments=6, outer_width=5.0, inner_width=2.0, fill_color=fill_c,
+                        )
+                    else:
+                        self._draw_neon_3d_box(
+                            surf, frame_project, item.cell_x, item.cell_y,
+                            0.55 if is_locked_mob else 0.45, 1.8, outer_glow, color, width, height,
+                            segments=4, outer_width=4.0 if is_locked_mob else 3.4,
+                            inner_width=1.6 if is_locked_mob else 1.2, fill_color=fill_c,
+                        )
                 else:
                     self.canvas_pool.get_rect(cx - 6, cy - 6, cx + 6, cy + 6, outline=color, width=2, fill="", dash=())
                 if item.hp is not None and item.max_hp and item.max_hp > 0 and surf is not None:
@@ -2439,12 +2795,12 @@ class OverlayGdiMixin:
             if item.tag_uv is None:
                 text_x, text_y = cx, cy - (24 if item.kind == "npc" else 16)
             else:
-                text_x, text_y = round(item.tag_uv[0] * width), round(item.tag_uv[1] * height)
+                text_x, text_y = item.tag_uv[0] * width, item.tag_uv[1] * height
             if not (0 <= text_x < width and 0 <= text_y < height):
                 continue
             if item.kind == "drop":
                 entry = EntityOverlayLabel(text_x, text_y, label, color, item.amount, fixed=False,
-                                           outline=badge_outline, bold_border=bold_border)
+                                           outline=badge_outline, bold_border=bold_border, key=item.key)
                 nearby = groups[item.catalog_id, label, item.ownership]
                 for group_x, group_y, group in nearby:
                     if (ax - group_x) ** 2 + (ay - group_y) ** 2 <= OVERLAY_LABEL_GROUP_RADIUS ** 2:
@@ -2454,18 +2810,26 @@ class OverlayGdiMixin:
                     nearby.append((ax, ay, entry))
                     labels.append(entry)
             else:
-                entry = EntityOverlayLabel(text_x, text_y, label, color, item.amount, fixed=item.kind == "mob")
+                entry = EntityOverlayLabel(text_x, text_y, label, color, item.amount,
+                                           fixed=item.kind == "mob", key=item.key)
                 labels.append(entry)
 
         occupied = []
+        seen_label_keys = set()
         if player_status:
             self._draw_overlay_label(width, height, occupied, *player_status,
-                                     font_size=9, padding=(5, 2), outline="#334155")
+                                     font_size=9, padding=(5, 2), outline="#334155",
+                                     cache_key="__player_status__", seen_label_keys=seen_label_keys)
         for entry in sorted(labels, key=lambda entry: not entry.fixed):
             label = f"{entry.amount}× {entry.text}" if entry.amount > 1 else entry.text
             self._draw_overlay_label(width, height, occupied, entry.x, entry.y, label, entry.color,
                                      outline=entry.outline, fixed=entry.fixed,
-                                     border_width=2.0 if entry.bold_border else 1.0)
+                                     border_width=2.0 if entry.bold_border else 1.0,
+                                     cache_key=entry.key or None, seen_label_keys=seen_label_keys)
+        label_cache = getattr(self, "_label_pos_cache", None)
+        if label_cache:
+            for stale_key in [k for k in label_cache if k not in seen_label_keys]:
+                label_cache.pop(stale_key, None)
         if drawn_count == 0 and world is not None:
             try:
                 _, _, world_ents = world.snapshot()
@@ -2488,8 +2852,44 @@ class OverlayGdiMixin:
                         f"drawn=0 viewport={snapshot.viewport} player={player_cell_draw} {cam_info}",
                         flush=True,
                     )
+        camera = getattr(getattr(self, "feed", None), "camera", None)
+        if isinstance(camera, CameraTracker) and camera._relock_enabled_fn is None:
+            camera._relock_enabled_fn = self.any_overlay_layer_enabled
+        if self.any_overlay_layer_enabled() and len(snapshot.objects) > 0 and drawn_count == 0:
+            zero_since = getattr(self, "_zero_draw_since", 0.0)
+            if zero_since == 0.0:
+                self._zero_draw_since = now
+            elif (now - zero_since) >= 1.2 and (now - getattr(self, "_last_auto_relock_ts", 0.0)) >= 2.5:
+                self._last_auto_relock_ts = now
+                self._zero_draw_since = 0.0
+                print(
+                    f"[Camera] Watchdog: snapshot_objects={len(snapshot.objects)} com drawn=0; "
+                    "re-travando matriz 3D automaticamente...",
+                    flush=True,
+                )
+                recal = getattr(self, "_recalibrate_camera_ram", None)
+                if callable(recal):
+                    recal()
+                elif isinstance(camera, CameraTracker):
+                    camera.attach_win32_camera(getattr(camera, "pid", None))
+        else:
+            self._zero_draw_since = 0.0
         self.canvas_pool.end_frame()
         return True
+
+    def any_overlay_layer_enabled(self) -> bool:
+        """Retorna True se o overlay e ao menos uma camada visual estiverem habilitados."""
+        if not getattr(self, "_overlay_visible", True):
+            return False
+        for attr in ("_show_mobs", "_show_drops", "_show_npcs", "_show_warps", "_show_players", "_show_routes"):
+            var = getattr(self, attr, None)
+            if var is not None:
+                try:
+                    if bool(var.get()):
+                        return True
+                except Exception:
+                    return True
+        return False
 
     def _draw_hud(self, stats):
         tcp_bytes = stats.get("tcp_bytes", 0)
@@ -2504,38 +2904,67 @@ class OverlayGdiMixin:
         map_name = stats.get("current_map") or stats.get("map") or "Aguardando mapa"
         pos = stats.get("pos")
         pos_str = f"({int(pos[0])}, {int(pos[1])})" if pos else "---"
-        mobs = stats.get("mobs", 0)
-        drops = stats.get("drops", 0)
-        npcs = stats.get("npcs", 0)
-        warps = stats.get("warps", 0)
         port = stats.get("port")
         port_str = f"Porta: {port}" if port else "Porta: ---"
-        loot_tag = "[Loot (←): ON]" if self.auto_loot else "[Loot (←): OFF]"
-        farm_tag = "[Farm (→): ON]" if self.auto_farm else "[Farm (→): OFF]"
-        patrol_tag = "[Patrol (F6): ON]" if self.auto_patrol else "[Patrol (F6): OFF]"
 
+        nf_status = {}
+        ctrl = getattr(self, "_net_farm_controller", None)
+        if ctrl is not None:
+            try:
+                nf_status = ctrl.get_status()
+            except Exception:
+                nf_status = {}
+        mode_val = str(nf_status.get("mode") or ("KAFRA" if getattr(self, "_kafra_requested", False) else ("GOTO" if getattr(self, "_minimap_goal", None) is not None else "IDLE"))).upper()
+        if mode_val not in ("IDLE", "FARM", "KAFRA", "GOTO"):
+            mode_val = "IDLE"
+        substate_val = str(nf_status.get("substate") or nf_status.get("state") or "IDLE").upper()
+        status_msg = str(nf_status.get("last_status_msg") or "Aguardando comando")
+
+        extra = ""
+        kprog = nf_status.get("kafra_progress")
+        gt = nf_status.get("goto_target") or nf_status.get("target_cell")
+        if mode_val == "KAFRA" and kprog and kprog[1] > 0:
+            extra = f" ({kprog[0]}/{kprog[1]})"
+        elif mode_val == "GOTO" and gt and len(gt) >= 2:
+            extra = f" ({gt[0]}, {gt[1]})"
+        elif mode_val == "FARM" and nf_status.get("target_id"):
+            extra = f" #{nf_status.get('target_id')}"
+
+        mode_colors = {
+            "IDLE": "#94A3B8",
+            "FARM": "#4ADE80",
+            "KAFRA": "#38BDF8",
+            "GOTO": "#FBBF24",
+        }
+        mode_color = mode_colors.get(mode_val, "#94A3B8")
+
+        line1 = f"MODO: {mode_val} | {substate_val}{extra}"
+        line2 = f"Status: {status_msg}"
+        cam_tag = "RAM 3D" if (hasattr(self.feed, "camera") and getattr(self.feed.camera, "using_ram_matrix", False)) else "Pausada"
         admin_tag = "" if self.is_admin else " (Sem Admin)"
-        line1 = f"● Ragnalok Live{admin_tag} | Clique: {self._click_method} | TCP: {bytes_str} | {port_str} | Pkts OK: {pkts_ok}"
-        line2 = f"Mapa: {map_name} {pos_str} | Mobs: {mobs} | Drops: {drops} | NPCs: {npcs} | Portais: {warps}"
-        line3 = f"{loot_tag} | {farm_tag} | {patrol_tag}"
-        if hasattr(self.feed, "camera"):
-            cam = self.feed.camera
-            cam_tag = "RAM 3D" if getattr(cam, "using_ram_matrix", False) else "Pausada"
-            line3 += f" | Câmera: [{cam_tag}]"
-        if self.patrol_target_route:
-            line3 += f" | Rota: {self.patrol_target_route[0]} ({self.patrol_target_route[1]},{self.patrol_target_route[2]})"
+        line3 = f"● TCP{admin_tag}: {bytes_str} | {port_str} | Pkts OK: {pkts_ok} | Mapa: {map_name} {pos_str} | Câmera: [{cam_tag}]"
 
         hud_x, hud_y = 10, 10
         surf = getattr(self.canvas_pool, "surface", None)
         if surf is None:
             return
-        status_color = "#38BDF8" if self.auto_patrol else ("#4ADE80" if (self.auto_loot or self.auto_farm) else "#CBD5E1")
-        w1, _ = surf.measure_text(line1, font_size=11.0, bold=True)
+        w1, _ = surf.measure_text(line1, font_size=11.5, bold=True)
         w2, _ = surf.measure_text(line2, font_size=11.0, bold=False)
-        w3, _ = surf.measure_text(line3, font_size=11.0, bold=True)
+        w3, _ = surf.measure_text(line3, font_size=10.5, bold=False)
         total_w = hud_x + max(w1, w2, w3) + 18
         total_h = hud_y + 56
         surf.draw_rect(hud_x, hud_y, total_w, total_h, outline="#334155", fill="#D90F172A", width=1.0)
-        surf.draw_text(hud_x + 8, hud_y + 5, line1, "#6EE7B7", font_size=11.0, bold=True, align="nw")
-        surf.draw_text(hud_x + 8, hud_y + 21, line2, "#CBD5E1", font_size=11.0, bold=False, align="nw")
-        surf.draw_text(hud_x + 8, hud_y + 37, line3, status_color, font_size=11.0, bold=True, align="nw")
+        surf.draw_text(hud_x + 8, hud_y + 5, line1, mode_color, font_size=11.5, bold=True, align="nw")
+        surf.draw_text(hud_x + 8, hud_y + 22, line2, "#E2E8F0", font_size=11.0, bold=False, align="nw")
+        surf.draw_text(hud_x + 8, hud_y + 38, line3, "#94A3B8", font_size=10.5, bold=False, align="nw")
+        try:
+            from graceful_shutdown import get_shutdown_manager
+            _sd_mgr = get_shutdown_manager()
+            if _sd_mgr.shutting_down:
+                banner_txt = _sd_mgr.status_text or "Encerrando com segurança... aguarde"
+                bw, _ = surf.measure_text(banner_txt, font_size=12.0, bold=True)
+                by = total_h + 6
+                surf.draw_rect(hud_x, by, hud_x + bw + 20, by + 26, outline="#F59E0B", fill="#E67C2D12", width=1.5)
+                surf.draw_text(hud_x + 10, by + 5, banner_txt, "#FEF3C7", font_size=12.0, bold=True, align="nw")
+        except Exception:
+            pass

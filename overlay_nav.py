@@ -331,6 +331,7 @@ def load_filters_config() -> dict:
         "kafra_pin_32_for": "",
         "kafra_pin_debug": False,
         "keep_in_bag": ["Asa de Mosca", "Asa de Borboleta"],
+        "kafra_protected_items": [601, 602],
         "restock_items": {},
         "hud_x": None,
         "hud_y": None,
@@ -391,10 +392,18 @@ def load_filters_config() -> dict:
             merged["kafra_deposit_rule"] = "all"
         if not isinstance(merged.get("kafra_deposit_items"), list):
             merged["kafra_deposit_items"] = []
+        raw_prot = merged.get("kafra_protected_items")
+        if isinstance(raw_prot, list):
+            merged["kafra_protected_items"] = sorted({
+                int(x) for x in raw_prot
+                if (isinstance(x, int) or (isinstance(x, str) and x.strip().isdigit())) and int(x) > 0
+            })
+        else:
+            merged["kafra_protected_items"] = [601, 602]
         for bkey, bdef in (
             ("anti_ks_enabled", False), ("flee_mvp_enabled", False),
             ("sit_rest_enabled", True), ("auto_skills_enabled", True),
-            ("patrol_ab_enabled", False), ("patrol_ab_loot", True), ("patrol_ab_farm", True),
+            ("patrol_ab_loot", True), ("patrol_ab_farm", True),
             ("show_item_name", True), ("show_item_zeny", True),
             ("show_item_drop_rate", True), ("show_item_tier", True),
             ("color_item_by_rarity", True),
@@ -405,14 +414,12 @@ def load_filters_config() -> dict:
             merged["flee_level_diff"] = 10
         if merged.get("flee_action") not in ("fly_wing", "teleport_skill", "retreat"):
             merged["flee_action"] = "fly_wing"
-        if merged.get("nav_mode") not in ("EXPLORE_MAP", "WAYPOINT_PATROL"):
-            merged["nav_mode"] = "WAYPOINT_PATROL" if merged.get("patrol_ab_enabled") else "EXPLORE_MAP"
-        for pkey in ("patrol_ab_point_a", "patrol_ab_point_b"):
-            pval = merged.get(pkey)
-            if isinstance(pval, list) and len(pval) == 2 and all(isinstance(v, int) for v in pval):
-                merged[pkey] = pval
-            else:
-                merged[pkey] = None
+        # Pontos de Patrulha A/B e modo WAYPOINT_PATROL são voláteis por sessão/mapa:
+        # nunca carregar do disco nem iniciar automaticamente no startup.
+        merged["patrol_ab_enabled"] = False
+        merged["patrol_ab_point_a"] = None
+        merged["patrol_ab_point_b"] = None
+        merged["nav_mode"] = "EXPLORE_MAP"
         for key, _, default, minimum, maximum in SURVIVAL_NUMBERS:
             value = merged[key]
             if type(value) is not int or not minimum <= value <= maximum:
@@ -428,11 +435,16 @@ def load_filters_config() -> dict:
 def save_filters_config(cfg: dict):
     cfg_path = _get_base_dir() / "filters_config.json"
     temporary = None
+    persisted = dict(cfg) if isinstance(cfg, dict) else {}
+    persisted["patrol_ab_enabled"] = False
+    persisted["patrol_ab_point_a"] = None
+    persisted["patrol_ab_point_b"] = None
+    persisted["nav_mode"] = "EXPLORE_MAP"
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=cfg_path.parent,
                                          prefix=".filters_config-", suffix=".tmp", delete=False) as f:
             temporary = Path(f.name)
-            json.dump(cfg, f, indent=2, ensure_ascii=False)
+            json.dump(persisted, f, indent=2, ensure_ascii=False)
         temporary.replace(cfg_path)
     except (OSError, TypeError, ValueError) as exc:
         print(f"[Config] Falha ao salvar {cfg_path.name}: {type(exc).__name__}.", flush=True)
@@ -601,6 +613,120 @@ def _infer_world_map_region_layer(map_name: str) -> tuple[str, str]:
     return "rune_midgarts", "field"
 
 
+def _extract_lub_consts(data: bytes) -> list:
+    """Extrai o pool de constantes de um arquivo Lua 5.1 bytecode (\\x1bLuaQ)."""
+    if not data or len(data) < 28 or not data.startswith(b"\x1bLuaQ"):
+        return []
+    try:
+        off = 12
+        slen = struct.unpack_from("<I", data, off)[0]
+        off += 4 + slen + 8 + 4
+        code_n = struct.unpack_from("<I", data, off)[0]
+        off += 4 + code_n * 4
+        k_n = struct.unpack_from("<I", data, off)[0]
+        off += 4
+        consts = []
+        for _ in range(k_n):
+            t = data[off]
+            off += 1
+            if t == 0:
+                consts.append(None)
+            elif t == 1:
+                consts.append(bool(data[off]))
+                off += 1
+            elif t == 3:
+                consts.append(struct.unpack_from("<d", data, off)[0])
+                off += 8
+            elif t == 4:
+                l = struct.unpack_from("<I", data, off)[0]
+                off += 4
+                raw_s = data[off:off + max(0, l - 1)]
+                off += l
+                try:
+                    consts.append(raw_s.decode("utf-8"))
+                except UnicodeDecodeError:
+                    consts.append(raw_s.decode("latin1", errors="replace"))
+            else:
+                break
+        return consts
+    except Exception:
+        return []
+
+
+def _extract_grf_worldview_regions() -> dict[str, dict]:
+    """Lê worldviewdata_table.lub e worldviewdata_ptbr.lub do data.grf para mapear regiões do Mapa-Múndi."""
+    grf_candidates = [
+        Path(r"D:\Jogos\Ragnarok\data.grf"),
+        _get_base_dir() / "data.grf",
+        Path("data.grf"),
+    ]
+    grf_path = next((p for p in grf_candidates if p.is_file()), None)
+    if grf_path is None:
+        return {}
+    try:
+        from grf_reader import GrfReader
+        grf = GrfReader(grf_path)
+    except Exception:
+        return {}
+
+    ptbr_labels: dict[str, str] = {}
+    try:
+        ptbr_bytes = grf.read(r"data\luafiles514\lua files\worldviewdata\worldviewdata_ptbr.lub")
+        consts = _extract_lub_consts(ptbr_bytes)
+        for i in range(len(consts) - 1):
+            k, v = consts[i], consts[i + 1]
+            if isinstance(k, str) and k.startswith("MSI_") and isinstance(v, str) and not v.startswith("MSI_"):
+                ptbr_labels[k] = v.strip()
+    except Exception:
+        pass
+
+    regions: dict[str, dict] = {}
+    try:
+        tbl_bytes = grf.read(r"data\luafiles514\lua files\worldviewdata\worldviewdata_table.lub")
+        consts = _extract_lub_consts(tbl_bytes)
+        raw_boxes: list[tuple[str, float, float, float, float, str]] = []
+        max_x2, max_y2 = 650.0, 480.0
+        for i, val in enumerate(consts):
+            if isinstance(val, str) and val.lower().endswith(".rsw"):
+                nums = []
+                msi_key = ""
+                for j in range(i + 1, min(i + 8, len(consts))):
+                    nxt = consts[j]
+                    if isinstance(nxt, str) and nxt.lower().endswith(".rsw"):
+                        break
+                    if isinstance(nxt, (int, float)) and not isinstance(nxt, bool):
+                        nums.append(float(nxt))
+                    elif isinstance(nxt, str) and nxt.startswith("MSI_"):
+                        msi_key = nxt
+                if len(nums) >= 4:
+                    x1, y1, x2, y2 = nums[0], nums[1], nums[2], nums[3]
+                    max_x2 = max(max_x2, x2)
+                    max_y2 = max(max_y2, y2)
+                    raw_boxes.append((val[:-4].strip().lower(), x1, y1, x2, y2, msi_key))
+
+        for m_name, x1, y1, x2, y2, msi_key in raw_boxes:
+            if not m_name or m_name in regions:
+                continue
+            rx = max(0.0, min(1.0, ((x1 + x2) * 0.5) / max_x2))
+            ry = max(0.0, min(1.0, ((y1 + y2) * 0.5) / max_y2))
+            rad = max(0.025, min(0.075, math.hypot((x2 - x1) / max_x2, (y2 - y1) / max_y2) * 0.5))
+            label = ptbr_labels.get(msi_key) or CITY_NAMES.get(m_name) or m_name
+            regions[m_name] = {
+                "rx": round(rx, 4),
+                "ry": round(ry, 4),
+                "radius": round(rad, 4),
+                "label": label,
+            }
+    except Exception:
+        pass
+    finally:
+        try:
+            grf.close()
+        except Exception:
+            pass
+    return regions
+
+
 def load_world_map_regions(routes_data: dict | None = None) -> dict:
     """Carrega world_map_regions.json e mescla automaticamente mapas de .gat, portais e Kafras."""
     regions_path = _resolve_resource("world_map_regions.json")
@@ -672,6 +798,24 @@ def load_world_map_regions(routes_data: dict | None = None) -> dict:
             except Exception:
                 pass
     discovered_maps.discard("")
+
+    # Mescla regiões extraídas do worldviewdata (data.grf)
+    grf_regions = _extract_grf_worldview_regions()
+    for m_name, g_info in grf_regions.items():
+        discovered_maps.add(m_name)
+        if m_name not in entries_by_map:
+            region, layer = _infer_world_map_region_layer(m_name)
+            entries_by_map[m_name] = {
+                "map_name": m_name,
+                "label": g_info["label"],
+                "aliases": list(aliases_by_map.get(m_name, [])),
+                "region": region,
+                "layer": layer,
+                "rx": g_info["rx"],
+                "ry": g_info["ry"],
+                "radius": g_info["radius"],
+                "mobs": grid_by_map.get(m_name, {}).get("mobs", ""),
+            }
 
     # Construir grafo de adjacência para herdar (rx, ry) de mapas vizinhos sem calibração manual
     adj = collections.defaultdict(set)
@@ -1443,9 +1587,23 @@ class LiveFeed:
         return self.world.stats()
 
     def _get_interpolated_player_pos(self, player, now):
+        auth_cell = player.cell(now)
+        ram_fn = getattr(self.camera, "get_player_cell_from_ram", None)
+        if callable(ram_fn):
+            ram_cell = ram_fn()
+            if (
+                ram_cell is not None
+                and all(math.isfinite(v) for v in ram_cell)
+                and (
+                    getattr(self.camera, "using_ram_matrix", False)
+                    or math.dist(ram_cell, auth_cell) <= 8.0
+                )
+            ):
+                return ram_cell
         prediction = self.world.predicted_player
-        track = prediction[0] if prediction and now < prediction[1] else player
-        return track.cell(now)
+        if prediction and now < prediction[1]:
+            return prediction[0].cell(now)
+        return auth_cell
 
     @staticmethod
     def _get_interpolated_entity_pos(entity, now):
@@ -1468,7 +1626,7 @@ class LiveFeed:
             gat = None
             if self.terrain and name:
                 try:
-                    gat = self.terrain.for_map(name)
+                    gat = self.terrain.for_map(name, blocking=False)
                     if gat is not None:
                         height = gat.get_elevation
                 except (OSError, ValueError) as exc:
@@ -1483,9 +1641,15 @@ class LiveFeed:
                 if viewport else None
             )
             rendered_portals = set()
+            ram_actor_fn = getattr(self.camera, "get_actor_ram_pos", None)
             for (kind, aid), entity in entities:
-                fx, fy = self._get_interpolated_entity_pos(entity, now)
-                ewz = height(fx, fy)
+                ram_pos = ram_actor_fn(aid, getattr(entity, "gid", None)) if callable(ram_actor_fn) else None
+                if ram_pos is not None:
+                    world_xyz, (fx, fy) = ram_pos
+                else:
+                    world_xyz = None
+                    fx, fy = self._get_interpolated_entity_pos(entity, now)
+                ewz = -world_xyz[1] if world_xyz is not None else height(fx, fy)
                 if kind == "warp":
                     portal_cell = (round(fx), round(fy))
                     if portal_cell in rendered_portals:
@@ -1493,22 +1657,28 @@ class LiveFeed:
                     rendered_portals.add(portal_cell)
                 using_ram = bool(getattr(self.camera, "using_ram_matrix", False))
                 if project is not None:
-                    anchor_u, anchor_v = project(fx, fy, 0.0)
-                    sprite_z = 5.5 if kind in ("mob", "npc", "player") else 1.2
-                    click_u, click_v = project(fx, fy, sprite_z)
+                    project_w = getattr(project, "world", None)
+                    if world_xyz is not None and callable(project_w):
+                        anchor_u, anchor_v = project_w(*world_xyz, 0.0)
+                        sprite_z = 5.5 if kind in ("mob", "npc", "player") else 1.2
+                        click_u, click_v = project_w(*world_xyz, sprite_z)
+                    else:
+                        anchor_u, anchor_v = project(fx, fy, 0.0)
+                        sprite_z = 5.5 if kind in ("mob", "npc", "player") else 1.2
+                        click_u, click_v = project(fx, fy, sprite_z)
                     if not (math.isfinite(anchor_u) and math.isfinite(anchor_v)):
                         anchor_u, anchor_v = 0.5, 0.5
                     if not (math.isfinite(click_u) and math.isfinite(click_v)):
                         click_u, click_v = anchor_u, anchor_v
                     if using_ram:
                         in_bounds = (
-                            (-0.35 <= click_u <= 1.35 and -0.35 <= click_v <= 1.35)
-                            or (-0.35 <= anchor_u <= 1.35 and -0.35 <= anchor_v <= 1.35)
+                            (-0.60 <= click_u <= 1.60 and -0.60 <= click_v <= 1.60)
+                            or (-0.60 <= anchor_u <= 1.60 and -0.60 <= anchor_v <= 1.60)
                         )
                     else:
                         in_bounds = True
                     tag_z = self.TAG_HEIGHT_CELLS.get(kind, 1.9) * CELL_SIZE * min(1.6, max(0.65, getattr(project, "zoom_scale", 1.0)))
-                    tag_uv = project(fx, fy, tag_z)
+                    tag_uv = project_w(*world_xyz, tag_z) if (world_xyz is not None and callable(project_w)) else project(fx, fy, tag_z)
                     if tag_uv is not None and not (math.isfinite(tag_uv[0]) and math.isfinite(tag_uv[1])):
                         tag_uv = None
                     destination_uv = (
@@ -1941,7 +2111,12 @@ class OverlayNavMixin:
             self.travel_plan = None
             self._city_travel_state = None
             self._kafra_manual = False
-            self._kafra_requested = True
+            ctrl = getattr(self, "_net_farm_controller", None)
+            if ctrl is not None:
+                ctrl.trigger_kafra_storage()
+                self._kafra_requested = False
+            else:
+                self._kafra_requested = True
             self._close_hud_drawer()
             return
         if self._kafra_cycle is None:
@@ -4205,7 +4380,7 @@ class OverlayNavMixin:
             self._replan_travel(plan, world, current_map, position, failure, failed_step=step)
 
     def _on_game_lbutton_down(self, screen_x, screen_y, ctrl):
-        if (not ctrl or self._automation_click_active()
+        if (self._automation_click_active()
                 or self._hud_edit is not None or self._is_point_in_hud(screen_x, screen_y, margin=0)):
             return False
         viewport = self.feed.viewport()
@@ -4213,12 +4388,74 @@ class OverlayNavMixin:
             return False
         vx, vy, vw, vh = viewport
 
+        # Clique esquerdo direto no Minimapa in-game (sem necessidade de Ctrl)
+        mm_size = 128
         mm_x1, mm_y1 = vx + vw - 146, vy + 18
-        if (self.minimap_nav and mm_x1 <= screen_x < mm_x1 + 128
-                and mm_y1 <= screen_y < mm_y1 + 128):
-            self._start_minimap_route((screen_x - mm_x1) / 128.0, (screen_y - mm_y1) / 128.0)
+        if (self.minimap_nav and mm_x1 <= screen_x < mm_x1 + mm_size
+                and mm_y1 <= screen_y < mm_y1 + mm_size):
+            # Ignora botões de zoom (+/-) no canto inferior direito do minimapa
+            if screen_x >= mm_x1 + mm_size - 24 and screen_y >= mm_y1 + mm_size - 38:
+                return False
+            mm_cx = mm_x1 + mm_size * 0.5
+            mm_cy = mm_y1 + mm_size * 0.5
+            nx = max(-0.5, min(0.5, (screen_x - mm_cx) / float(mm_size)))
+            ny = max(-0.5, min(0.5, (screen_y - mm_cy) / float(mm_size)))
+            self._direct_minimap_walk(nx, ny, int(screen_x), int(screen_y), (mm_x1, mm_y1, mm_x1 + mm_size, mm_y1 + mm_size))
             return True
         return False
+
+    def _direct_minimap_walk(self, nx: float, ny: float, click_x: int = 0, click_y: int = 0, mm_rect: tuple = ()) -> bool:
+        """Converte clique no minimapa (offset normalizado [-0.5, 0.5]) para células do mapa e agenda rota A* no .gat."""
+        world = self.feed.world
+        map_id, player, _ = world.snapshot()
+        if self._is_map_loading() or not map_id or player is None or self._kafra_cycle:
+            return False
+        gat = world.get_gat()
+        if gat is None:
+            self._click_debug(f"Minimapa bloqueado: terreno .gat de {map_id} indisponível.")
+            return False
+        map_w, map_h = gat.width, gat.height
+        px, py = player.cell()
+        start_cell = (max(0, min(map_w - 1, int(round(px)))), max(0, min(map_h - 1, int(round(py)))))
+        zoom = float(getattr(self, "_minimap_zoom", 1.0) or 1.0)
+        visible_cells_x = max(32.0, min(float(map_w), 128.0 / zoom))
+        visible_cells_y = max(32.0, min(float(map_h), 128.0 / zoom))
+        raw_x = max(0, min(map_w - 1, int(round(px + nx * visible_cells_x))))
+        raw_y = max(0, min(map_h - 1, int(round(py - ny * visible_cells_y))))
+        target_x, target_y = raw_x, raw_y
+
+        def _is_reachable(cx: int, cy: int) -> bool:
+            if not gat.is_walkable(cx, cy):
+                return False
+            path = gat.find_path(start_cell, (cx, cy), max_iterations=max(7000, map_w * map_h))
+            return bool(path and path[-1] == (cx, cy))
+
+        if not _is_reachable(target_x, target_y):
+            # BFS local a partir do alvo ou recuo ao longo do raio até célula alcançável na componente do jogador
+            walkable = gat.find_nearest_walkable(target_x, target_y, max_radius=30)
+            if walkable is not None and _is_reachable(*walkable):
+                target_x, target_y = walkable
+            else:
+                found = None
+                steps = max(1, int(math.hypot(raw_x - start_cell[0], raw_y - start_cell[1])))
+                for s in range(1, steps + 1):
+                    t = s / float(steps)
+                    rx_s = int(round(raw_x + (start_cell[0] - raw_x) * t))
+                    ry_s = int(round(raw_y + (start_cell[1] - raw_y) * t))
+                    if 0 <= rx_s < map_w and 0 <= ry_s < map_h and _is_reachable(rx_s, ry_s):
+                        found = (rx_s, ry_s)
+                        break
+                if found is None:
+                    return False
+                target_x, target_y = found
+
+        self._minimap_path_request = {"map": map_id, "gat": gat, "raw": (target_x, target_y), "result": None}
+        print(
+            f"[Minimap] click=({click_x}, {click_y}) rect={mm_rect} "
+            f"rel=({nx:+.3f}, {ny:+.3f}) -> target=({raw_x}, {raw_y}) snapped=({target_x}, {target_y})",
+            flush=True,
+        )
+        return True
 
     def _start_minimap_route(self, rx, ry):
         world = self.feed.world
@@ -4299,15 +4536,20 @@ class OverlayNavMixin:
         self._clear_patrol_route()
         self._reset_patrol(*start)
         self._city_travel_state = None
+        self.locked_combat_mob_gid = None
+        self._locked_mob_gid = None
+        self._locked_drop_gid = None
         self._minimap_goal = self.manual_nav_goal = self.nav_goal = (map_id, *goal)
         self.current_waypoint = goal
         self.current_patrol_path = path
         self._set_locked_nav_path(path, (map_id, goal), player.cell(), time.monotonic())
         self.active_nav_color = "#A78BFA"
+        self._hud_bot_mode = "GOTO"
+        self._resume_hud_automation()
         if self._relay_active():
             self._sync_net_farm_controller()
-        else:
-            self._resume_hud_automation()
+        if hasattr(self, "_update_hud_play"):
+            self._update_hud_play()
         print(f"[MiniMap Nav] Indo para ({goal[0]}, {goal[1]})", flush=True)
         return True
 
@@ -6690,6 +6932,24 @@ class OverlayNavMixin:
             self.feed.world.locked_combat_mob_gid = None
         self._locked_drop_gid = None
         self._clear_patrol_route()
+        if isinstance(getattr(self, "filters_config", None), dict):
+            self.filters_config["patrol_ab_enabled"] = False
+            self.filters_config["patrol_ab_point_a"] = None
+            self.filters_config["patrol_ab_point_b"] = None
+            self.filters_config["nav_mode"] = "EXPLORE_MAP"
+        for var_name in ("_patrol_ax_var", "_patrol_ay_var", "_patrol_bx_var", "_patrol_by_var"):
+            v = getattr(self, var_name, None)
+            if v is not None:
+                try:
+                    v.set("")
+                except Exception:
+                    pass
+        st_var = getattr(self, "_patrol_ab_status_var", None)
+        if st_var is not None:
+            try:
+                st_var.set("Pontos A e B limpos na troca de mapa.")
+            except Exception:
+                pass
         if getattr(self, "_net_farm_controller", None) is not None:
             try:
                 self._net_farm_controller.reset_map(new_map)
@@ -6698,7 +6958,10 @@ class OverlayNavMixin:
         terrain = getattr(self.feed, "terrain", None)
         if terrain is not None and new_map:
             try:
-                terrain.for_map(new_map)
+                if hasattr(terrain, "preload_map_async"):
+                    terrain.preload_map_async(new_map)
+                else:
+                    terrain.for_map(new_map, blocking=False)
             except Exception:
                 pass
 
@@ -6792,6 +7055,7 @@ class OverlayNavMixin:
                     keep_tier1_in_bag=bool(self.filters_config.get("keep_tier1_in_bag", True)),
                     kafra_deposit_rule=str(self.filters_config.get("kafra_deposit_rule", "all")),
                     kafra_deposit_items=self.filters_config.get("kafra_deposit_items", ()),
+                    kafra_protected_items=self.filters_config.get("kafra_protected_items", [601, 602]),
                     anti_ks_enabled=bool(self.filters_config.get("anti_ks_enabled", False)),
                     flee_mvp_enabled=bool(self.filters_config.get("flee_mvp_enabled", False)),
                     flee_level_diff=int(self.filters_config.get("flee_level_diff", 10)),
@@ -6835,6 +7099,7 @@ class OverlayNavMixin:
                     keep_tier1_in_bag=bool(self.filters_config.get("keep_tier1_in_bag", True)),
                     kafra_deposit_rule=str(self.filters_config.get("kafra_deposit_rule", "all")),
                     kafra_deposit_items=self.filters_config.get("kafra_deposit_items", ()),
+                    kafra_protected_items=self.filters_config.get("kafra_protected_items", [601, 602]),
                     anti_ks_enabled=bool(self.filters_config.get("anti_ks_enabled", False)),
                     flee_mvp_enabled=bool(self.filters_config.get("flee_mvp_enabled", False)),
                     flee_level_diff=int(self.filters_config.get("flee_level_diff", 10)),
@@ -6863,18 +7128,19 @@ class OverlayNavMixin:
                         except Exception:
                             pass
                 relay.set_kafra_pin(cfg_pin, cached_32_hex=cfg_hash, on_cached=_on_pin_cached)
-            minimap_goal = getattr(self, "_minimap_goal", None)
-            if minimap_goal is not None:
-                self._net_farm_controller.set_nav_goal(*minimap_goal)
-            else:
-                self._net_farm_controller.clear_nav_goal()
-            if getattr(self, "_travel_goal_pending", None) is not None:
+            if getattr(self, "_kafra_requested", False):
+                self._kafra_requested = False
+                self._net_farm_controller.trigger_kafra_storage(return_to_farm=False)
+            elif getattr(self, "_travel_goal_pending", None) is not None:
                 t_map, t_mode = self._travel_goal_pending
                 self._travel_goal_pending = None
                 self._net_farm_controller.set_travel_goal(t_map, mode=t_mode)
-            if getattr(self, "_kafra_requested", False):
-                self._kafra_requested = False
-                self._net_farm_controller.trigger_kafra_storage()
+            elif getattr(self, "_minimap_goal", None) is not None:
+                self._net_farm_controller.set_nav_goal(*self._minimap_goal)
+            else:
+                self._net_farm_controller.clear_nav_goal()
+                if getattr(self, "_hud_bot_mode", "IDLE") == "FARM" and self._net_farm_controller.mode == "IDLE":
+                    self._net_farm_controller.set_mode("FARM")
             self._net_farm_controller.start()
         elif getattr(self, "_net_farm_controller", None) is not None:
             if hasattr(relay, "set_bot_paused"):
@@ -6899,17 +7165,18 @@ class OverlayNavMixin:
             nf = ctrl.get_status()
         except Exception:
             return
+        nf_mode = nf.get("mode", "IDLE")
         nf_state = nf.get("state", "IDLE")
         nf_target = nf.get("target_id")
         nf_path = nf.get("path") or []
         self.current_patrol_path = list(nf_path)
         self._update_hud_play()
-        if self._minimap_goal is not None and nf.get("nav_goal") is None and nf_state != "NAV":
+        if self._minimap_goal is not None and nf.get("nav_goal") is None and nf_mode != "GOTO" and nf_state not in ("NAV", "NAVIGATING"):
             self._minimap_goal = None
             self.manual_nav_goal = None
             self.nav_goal = None
             self._clear_locked_nav_path()
-            if not self._hud_can_run():
+            if not self._hud_can_run() or (nf_mode == "IDLE" and not (self.auto_farm or self.auto_patrol or self.auto_loot)):
                 self._sync_net_farm_controller()
                 return
         if nf_state == "COMBAT":

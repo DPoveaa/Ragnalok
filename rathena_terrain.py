@@ -10,7 +10,7 @@ import random
 import re
 import struct
 import sys
-from threading import Lock
+from threading import Lock, Thread
 import time
 import unicodedata
 import zlib
@@ -233,6 +233,14 @@ class Gat:
             return 1  # Fora dos limites = parede
         offset = 14 + 20 * (cy * self.width + cx) + 16
         return struct.unpack_from("<I", self.data, offset)[0]
+
+    def is_strictly_walkable(self, x, y):
+        """Retorna True apenas se a célula for exatamente tipo 0 (chão caminhável, sem água/penhasco/parede)."""
+        cx, cy = int(x), int(y)
+        if 0 <= cx < self.width and 0 <= cy < self.height:
+            offset = 14 + 20 * (cy * self.width + cx) + 16
+            return struct.unpack_from("<I", self.data, offset)[0] == 0
+        return False
 
     def is_walkable(self, x, y):
         cx, cy = int(x), int(y)
@@ -509,6 +517,7 @@ class Terrain:
         self.aliases = {}
         self.cached_gats = {}
         self._unavailable_until = {}
+        self._loading_maps = set()
         self._map_lock = Lock()
         self._extra_archives = {}
         self.name = None
@@ -529,10 +538,37 @@ class Terrain:
         except Exception as exc:
             print(f"[Terrain] Aviso ao carregar GRF ({self.grf_path}): {exc}", flush=True)
 
-    def for_map(self, name):
+    def preload_map_async(self, name):
+        """Carrega e faz cache do .gat do mapa em thread background sem travar a UI."""
+        if not name:
+            return
+        norm_name = name.lower().removesuffix(".gat").removesuffix(".rsw").removesuffix(".gnd")
+        if not norm_name or norm_name in self.cached_gats or norm_name in self._loading_maps:
+            return
+        retry_at = self._unavailable_until.get(norm_name)
+        if retry_at is not None and time.monotonic() < retry_at:
+            return
+        self._loading_maps.add(norm_name)
+
+        def _worker():
+            try:
+                self.for_map(norm_name, blocking=True)
+            finally:
+                self._loading_maps.discard(norm_name)
+
+        Thread(target=_worker, name=f"gat-preload-{norm_name}", daemon=True).start()
+
+    def for_map(self, name, *, blocking: bool = True):
         if not name:
             return None
         norm_name = name.lower().removesuffix(".gat").removesuffix(".rsw").removesuffix(".gnd")
+        cached = self.cached_gats.get(norm_name)
+        if cached is not None:
+            self.name, self.gat = norm_name, cached
+            return cached
+        if not blocking:
+            self.preload_map_async(norm_name)
+            return None
         with self._map_lock:
             gat = self.cached_gats.get(norm_name)
             retry_at = self._unavailable_until.get(norm_name)
@@ -1330,7 +1366,9 @@ MAP_PORTALS = {
     # Prontera
     ("prontera", "prt_fild08"): (282, 200),
     ("prontera", "prt_fild08_s"): (156, 21),
-    ("prt_fild08", "prontera"): (14, 185),
+    ("prt_fild08", "prontera"): (170, 378),
+    ("prt_fild08", "prt_fild07"): (14, 185),
+    ("prt_fild07", "prt_fild08"): (385, 200),
     ("prt_fild08", "izlude"): (365, 212),
     ("izlude", "prt_fild08"): (6, 104),
     ("prontera", "prt_fild01"): (156, 360),
@@ -1340,55 +1378,79 @@ MAP_PORTALS = {
     ("aldebaran", "yuno_fild01"): (140, 240),
     ("prontera", "prt_fild05"): (18, 156),
     ("prt_fild05", "prontera"): (370, 156),
+    ("prt_fild05", "prt_fild06"): (15, 156),
+    ("prt_fild06", "prt_fild05"): (380, 156),
+    ("prt_fild06", "prontera"): (15, 156),
     ("prt_fild05", "gef_fild00"): (15, 180),
     ("gef_fild00", "prt_fild05"): (370, 180),
     ("gef_fild00", "geffen"): (15, 180),
     ("geffen", "gef_fild00"): (180, 115),
     ("geffen", "gef_fild07"): (15, 115),
+    ("gef_fild07", "geffen"): (370, 185),
     ("geffen", "gef_fild04"): (119, 190),
+    ("gef_fild04", "geffen"): (180, 15),
     ("geffen", "gef_fild09"): (119, 20),
+    ("gef_fild09", "geffen"): (180, 380),
+    ("gef_fild10", "gef_fild00"): (15, 180),
 
     # Morocc
     ("morocc", "moc_fild07"): (156, 290),
     ("moc_fild07", "morocc"): (156, 370),
     ("morocc", "moc_fild12"): (160, 15),
+    ("moc_fild12", "morocc"): (160, 380),
     ("morocc", "moc_fild11"): (290, 145),
+    ("moc_fild11", "morocc"): (15, 145),
     ("morocc", "moc_fild18"): (15, 145),
+    ("moc_fild18", "morocc"): (380, 145),
 
     # Payon
     ("payon", "pay_fild01"): (159, 15),
+    ("pay_fild01", "payon"): (159, 380),
     ("payon", "pay_fild08"): (15, 150),
     ("pay_fild08", "payon"): (370, 150),
 
     # Alberta
     ("alberta", "pay_fild03"): (28, 234),
+    ("pay_fild03", "alberta"): (370, 234),
 
     # Rachel <-> Veins
     ("rachel", "ra_fild12"): (130, 20),
     ("rachel", "ra_fild01"): (130, 280),
+    ("ra_fild01", "rachel"): (130, 15),
     ("ra_fild12", "rachel"): (130, 370),
     ("ra_fild12", "veins"): (150, 20),
     ("veins", "ra_fild12"): (150, 370),
     ("veins", "ve_fild07"): (216, 125),
+    ("ve_fild07", "veins"): (216, 370),
 
     # Yuno
     ("yuno", "yuno_fild04"): (157, 18),
+    ("yuno_fild04", "yuno"): (157, 380),
     ("yuno", "yuno_fild01"): (157, 340),
+    ("yuno_fild01", "yuno"): (157, 15),
+    ("yuno_fild01", "aldebaran"): (157, 15),
 
     # Comodo
     ("comodo", "cmd_fild01"): (320, 180),
+    ("cmd_fild01", "comodo"): (15, 180),
     ("comodo", "cmd_fild02"): (15, 240),
+    ("cmd_fild02", "comodo"): (380, 240),
 
     # Einbroch
     ("einbroch", "ein_fild08"): (280, 200),
+    ("ein_fild08", "einbroch"): (15, 200),
 
     # Lighthalzen
     ("lighthalzen", "lhz_fild02"): (158, 20),
+    ("lhz_fild02", "lighthalzen"): (158, 380),
     ("lighthalzen", "lhz_fild01"): (158, 300),
+    ("lhz_fild01", "lighthalzen"): (158, 15),
 
     # Hugel
     ("hugel", "hu_fild06"): (15, 145),
+    ("hu_fild06", "hugel"): (380, 145),
     ("hugel", "hu_fild05"): (150, 20),
+    ("hu_fild05", "hugel"): (150, 380),
 
     # Calabouços / Dungeons & Conexões Expandidas
     # Payon Dungeon
@@ -1528,6 +1590,117 @@ def find_map_route(start_map: str, dest_map: str) -> list[tuple[str, str, int, i
                 queue.append((nxt, path + [(curr, nxt, px, py)]))
 
     return []
+
+
+EDEN_EXIT_MAP = "moc_para01"
+EDEN_EXIT_PORTAL = (30, 10)
+
+
+def plan_kafra_route(
+    current_map: str,
+    player_pos: tuple[float, float] | None = None,
+    *,
+    discovered_kafras: dict | None = None,
+    kafra_locations_fn=None,
+) -> dict | None:
+    """Resolve via BFS o menor caminho de portais até a Kafra mais próxima.
+
+    Retorna dict com:
+      - hop_count: número de transições de mapa até a cidade com Kafra
+      - next_portal: (x, y, dst_map) no mapa atual, ou None se hop_count == 0
+      - target_kafra: (kx, ky) na cidade destino
+      - dest_map: nome normalizado da cidade destino
+      - steps: lista [(src_map, dst_map, px, py), ...]
+    """
+    norm_cur = str(current_map or "").strip().lower().removesuffix(".gat").removesuffix(".rsw")
+    if not norm_cur:
+        return None
+
+    kafra_map_pos: dict[str, tuple[int, int]] = {}
+    for city_key, info in CITY_KAFRA.items():
+        m_k = str(info.get("map") or city_key).strip().lower().removesuffix(".gat").removesuffix(".rsw")
+        pos = info.get("kafra_pos")
+        if m_k and pos and len(pos) >= 2:
+            kafra_map_pos.setdefault(m_k, (int(pos[0]), int(pos[1])))
+    if isinstance(discovered_kafras, dict):
+        for k_raw, row in discovered_kafras.items():
+            m_k = str(k_raw or "").strip().lower().removesuffix(".gat").removesuffix(".rsw")
+            if m_k and isinstance(row, dict) and row.get("x") is not None and row.get("y") is not None:
+                kafra_map_pos.setdefault(m_k, (int(row["x"]), int(row["y"])))
+
+    def _kafra_pos_for(m_name: str) -> tuple[int, int] | None:
+        if m_name in kafra_map_pos:
+            return kafra_map_pos[m_name]
+        if kafra_locations_fn is not None:
+            try:
+                locs = kafra_locations_fn(m_name)
+                if locs:
+                    return (int(locs[0]["x"]), int(locs[0]["y"]))
+            except Exception:
+                pass
+        return None
+
+    direct_pos = _kafra_pos_for(norm_cur)
+    if direct_pos is not None:
+        return {
+            "hop_count": 0,
+            "next_portal": None,
+            "target_kafra": direct_pos,
+            "dest_map": norm_cur,
+            "steps": [],
+        }
+
+    adj: dict[str, list[tuple[str, int, int]]] = {}
+    for (m_from, m_to), (px, py) in MAP_PORTALS.items():
+        nf = str(m_from).strip().lower().removesuffix(".gat").removesuffix(".rsw")
+        nt = str(m_to).strip().lower().removesuffix(".gat").removesuffix(".rsw")
+        adj.setdefault(nf, []).append((nt, int(px), int(py)))
+
+    start_candidates = [norm_cur]
+    if len(norm_cur) > 1 and norm_cur[-1] in "abcd" and norm_cur[:-1] not in start_candidates:
+        if norm_cur[:-1] in adj or norm_cur[:-1] in kafra_map_pos:
+            start_candidates.append(norm_cur[:-1])
+
+    for s_key in start_candidates:
+        queue: list[tuple[str, list[tuple[str, str, int, int]]]] = [(s_key, [])]
+        visited = {s_key}
+        best_hops: int | None = None
+        tied_solutions: list[dict] = []
+
+        while queue:
+            curr, steps = queue.pop(0)
+            if best_hops is not None and len(steps) > best_hops:
+                break
+            k_pos = _kafra_pos_for(curr)
+            if k_pos is not None and steps:
+                best_hops = len(steps)
+                _src0, dst0, px0, py0 = steps[0]
+                tied_solutions.append(
+                    {
+                        "hop_count": best_hops,
+                        "next_portal": (int(px0), int(py0), dst0),
+                        "target_kafra": k_pos,
+                        "dest_map": curr,
+                        "steps": steps,
+                    }
+                )
+                continue
+            for nxt, px, py in adj.get(curr, ()):
+                if nxt not in visited:
+                    visited.add(nxt)
+                    queue.append((nxt, steps + [(curr, nxt, px, py)]))
+
+        if tied_solutions:
+            if player_pos is not None and len(tied_solutions) > 1:
+                px_cur, py_cur = float(player_pos[0]), float(player_pos[1])
+                tied_solutions.sort(
+                    key=lambda sol: (
+                        math.hypot(sol["next_portal"][0] - px_cur, sol["next_portal"][1] - py_cur),
+                        0 if sol["dest_map"] == "prontera" else 1,
+                    )
+                )
+            return tied_solutions[0]
+    return None
 
 
 def get_city_travel_plan(current_map: str, target_city: str):
@@ -1713,150 +1886,163 @@ TRASH_IDS = {
 }
 
 
+_ITEM_CATALOG_LOCK = Lock()
+
+
 def load_item_catalog(grf_path=None, lua_path=None) -> dict:
-    """Carrega catálogo unificado de itens via itemInfo.lua / .lub com fallback nos arquivos .grf."""
+    """Carrega catálogo unificado de itens via itemInfo.lua / .lub em Python puro com fallback nos arquivos .grf."""
     global _ITEM_CATALOG_CACHE
     if _ITEM_CATALOG_CACHE is not None:
         return _ITEM_CATALOG_CACHE
 
-    names = {}
-    cards = set()
-    equips = set()
+    with _ITEM_CATALOG_LOCK:
+        if _ITEM_CATALOG_CACHE is not None:
+            return _ITEM_CATALOG_CACHE
 
-    # 1. Tenta carregar do itemInfo.lua ou itemInfo.lub
-    lua_candidates = [
-        Path(lua_path) if lua_path else None,
-        Path("./itemInfo.lua"),
-        Path("./System/itemInfo.lua"),
-        Path("./System/itemInfo.lub"),
-        Path("./System/iteminfo_new.lub"),
-    ]
-    lua_candidates = [p for p in lua_candidates if p is not None]
-    for lp in lua_candidates:
-        if lp.is_file():
-            try:
-                raw = lp.read_bytes()
+        names = {}
+        cards = set()
+        equips = set()
+
+        # 1. Tenta carregar do itemInfo.lua ou itemInfo.lub (parser Python puro, sem runtime Lua nativo)
+        lua_candidates = [
+            Path(lua_path) if lua_path else None,
+            Path("./itemInfo.lua"),
+            Path("./System/itemInfo.lua"),
+            Path("./System/itemInfo.lub"),
+            Path("./System/iteminfo_new.lub"),
+        ]
+        lua_candidates = [p for p in lua_candidates if p is not None]
+        for lp in lua_candidates:
+            if lp.is_file():
                 try:
-                    text = raw.decode("cp1252")
-                except UnicodeDecodeError:
-                    text = raw.decode("latin-1", errors="replace")
+                    raw = lp.read_bytes()
+                    if raw.startswith(b"\x1bLua"):
+                        continue
+                    try:
+                        text = raw.decode("cp1252")
+                    except UnicodeDecodeError:
+                        text = raw.decode("latin-1", errors="replace")
 
-                cur_id = None
-                for line in text.splitlines():
-                    line_s = line.strip()
-                    if not line_s:
-                        continue
-                    if line_s.startswith("[") and "]=" in line_s.replace(" ", ""):
-                        bracket_end = line_s.find("]")
-                        if bracket_end != -1:
-                            id_str = line_s[1:bracket_end].strip()
-                            if id_str.isdigit():
-                                cur_id = int(id_str)
-                        continue
-                    if cur_id is None:
-                        continue
-                    if "identifiedDisplayName" in line_s:
-                        eq_idx = line_s.find("=")
-                        if eq_idx != -1:
-                            val = line_s[eq_idx + 1:].strip().rstrip(",")
-                            if val.startswith("[[") and val.endswith("]]"):
-                                dname = val[2:-2]
-                            elif (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
-                                dname = val[1:-1]
-                            else:
-                                dname = val.strip("\"'[]")
-                            dname = re.sub(r'\\(\d{1,3})', lambda m: chr(int(m.group(1))), dname)
-                            dname = re.sub(r'\^[0-9A-Fa-f]{6}', '', dname)
-                            dname = " ".join(dname.split())
-                            if dname:
-                                names[cur_id] = dname
-                    elif "slotCount" in line_s:
-                        eq_idx = line_s.find("=")
-                        if eq_idx != -1:
-                            val = line_s[eq_idx + 1:].strip().rstrip(",")
-                            if val.isdigit() and int(val) > 0:
-                                equips.add(cur_id)
-                    elif "ClassNum" in line_s:
-                        eq_idx = line_s.find("=")
-                        if eq_idx != -1:
-                            val = line_s[eq_idx + 1:].strip().rstrip(",")
-                            if val.isdigit() and int(val) > 0:
-                                equips.add(cur_id)
-                    elif line_s.startswith("}"):
-                        cur_id = None
-                if names:
-                    break
+                    cur_id = None
+                    for line in text.splitlines():
+                        line_s = line.strip()
+                        if not line_s:
+                            continue
+                        if line_s.startswith("[") and "]=" in line_s.replace(" ", ""):
+                            bracket_end = line_s.find("]")
+                            if bracket_end != -1:
+                                id_str = line_s[1:bracket_end].strip()
+                                if id_str.isdigit():
+                                    cur_id = int(id_str)
+                            continue
+                        if cur_id is None:
+                            continue
+                        if "identifiedDisplayName" in line_s:
+                            eq_idx = line_s.find("=")
+                            if eq_idx != -1:
+                                val = line_s[eq_idx + 1:].strip().rstrip(",")
+                                if val.startswith("[[") and val.endswith("]]"):
+                                    dname = val[2:-2]
+                                elif (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+                                    dname = val[1:-1]
+                                else:
+                                    dname = val.strip("\"'[]")
+                                dname = re.sub(
+                                    r'\\(\d{1,3})',
+                                    lambda m: chr(int(m.group(1))) if 1 <= int(m.group(1)) <= 255 else "",
+                                    dname,
+                                )
+                                dname = re.sub(r'\^[0-9A-Fa-f]{6}', '', dname)
+                                dname = " ".join(dname.split())
+                                if dname:
+                                    names[cur_id] = dname
+                        elif "slotCount" in line_s:
+                            eq_idx = line_s.find("=")
+                            if eq_idx != -1:
+                                val = line_s[eq_idx + 1:].strip().rstrip(",")
+                                if val.isdigit() and int(val) > 0:
+                                    equips.add(cur_id)
+                        elif "ClassNum" in line_s:
+                            eq_idx = line_s.find("=")
+                            if eq_idx != -1:
+                                val = line_s[eq_idx + 1:].strip().rstrip(",")
+                                if val.isdigit() and int(val) > 0:
+                                    equips.add(cur_id)
+                        elif line_s.startswith("}"):
+                            cur_id = None
+                    if names:
+                        break
+                except Exception as exc:
+                    print(f"[Terrain] Aviso itemInfo ({lp}): {exc}", flush=True)
+
+        # 2. Fallback via GRF somente se itemInfo não carregou nomes
+        if not names and grf_path:
+            try:
+                grf_p = Path(grf_path)
+                if grf_p.is_file():
+                    a = PureGrfArchive(grf_p)
+                    for k in a.namelist():
+                        kl = k.lower().replace("/", "\\")
+                        if "idnum2itemdisplaynametable.txt" in kl and not kl.endswith(".txt.txt"):
+                            try:
+                                raw = a.read(k).decode("cp1252", errors="replace")
+                                for line in raw.splitlines():
+                                    parts = line.strip().split("#")
+                                    if len(parts) >= 2:
+                                        try:
+                                            nid = int(parts[0])
+                                            n = parts[1].replace("_", " ").strip()
+                                            if nid not in names and n:
+                                                names[nid] = n
+                                        except ValueError:
+                                            pass
+                            except Exception:
+                                pass
+                        elif "cardprefixnametable.txt" in kl and not kl.endswith(".txt.txt"):
+                            try:
+                                raw = a.read(k).decode("cp1252", errors="replace")
+                                for line in raw.splitlines():
+                                    parts = line.strip().split("#")
+                                    if len(parts) >= 1:
+                                        try:
+                                            cards.add(int(parts[0]))
+                                        except ValueError:
+                                            pass
+                            except Exception:
+                                pass
+                        elif "num2cardillustnametable.txt" in kl:
+                            try:
+                                raw = a.read(k).decode("cp1252", errors="replace")
+                                for line in raw.splitlines():
+                                    parts = line.strip().split("#")
+                                    if len(parts) >= 1:
+                                        try:
+                                            cards.add(int(parts[0]))
+                                        except ValueError:
+                                            pass
+                            except Exception:
+                                pass
+                        elif "itemslotcounttable.txt" in kl:
+                            try:
+                                raw = a.read(k).decode("cp1252", errors="replace")
+                                for line in raw.splitlines():
+                                    parts = line.strip().split("#")
+                                    if len(parts) >= 1:
+                                        try:
+                                            equips.add(int(parts[0]))
+                                        except ValueError:
+                                            pass
+                            except Exception:
+                                pass
             except Exception as exc:
-                print(f"[Terrain] Aviso itemInfo ({lp}): {exc}", flush=True)
+                print(f"[Terrain] Aviso tabelas GRF: {exc}", flush=True)
 
-    # 2. Fallback via GRF somente se itemInfo não carregou nomes
-    if not names:
-        try:
-            grf_p = Path(grf_path)
-            if grf_p.is_file():
-                a = PureGrfArchive(grf_p)
-                for k in a.namelist():
-                    kl = k.lower().replace("/", "\\")
-                    if "idnum2itemdisplaynametable.txt" in kl and not kl.endswith(".txt.txt"):
-                        try:
-                            raw = a.read(k).decode("cp1252", errors="replace")
-                            for line in raw.splitlines():
-                                parts = line.strip().split("#")
-                                if len(parts) >= 2:
-                                    try:
-                                        nid = int(parts[0])
-                                        n = parts[1].replace("_", " ").strip()
-                                        if nid not in names and n:
-                                            names[nid] = n
-                                    except ValueError:
-                                        pass
-                        except Exception:
-                            pass
-                    elif "cardprefixnametable.txt" in kl and not kl.endswith(".txt.txt"):
-                        try:
-                            raw = a.read(k).decode("cp1252", errors="replace")
-                            for line in raw.splitlines():
-                                parts = line.strip().split("#")
-                                if len(parts) >= 1:
-                                    try:
-                                        cards.add(int(parts[0]))
-                                    except ValueError:
-                                        pass
-                        except Exception:
-                            pass
-                    elif "num2cardillustnametable.txt" in kl:
-                        try:
-                            raw = a.read(k).decode("cp1252", errors="replace")
-                            for line in raw.splitlines():
-                                parts = line.strip().split("#")
-                                if len(parts) >= 1:
-                                    try:
-                                        cards.add(int(parts[0]))
-                                    except ValueError:
-                                        pass
-                        except Exception:
-                            pass
-                    elif "itemslotcounttable.txt" in kl:
-                        try:
-                            raw = a.read(k).decode("cp1252", errors="replace")
-                            for line in raw.splitlines():
-                                parts = line.strip().split("#")
-                                if len(parts) >= 1:
-                                    try:
-                                        equips.add(int(parts[0]))
-                                    except ValueError:
-                                        pass
-                        except Exception:
-                            pass
-        except Exception as exc:
-            print(f"[Terrain] Aviso tabelas GRF: {exc}", flush=True)
-
-    _ITEM_CATALOG_CACHE = {
-        "names": names,
-        "cards": cards,
-        "equips": equips,
-    }
-    return _ITEM_CATALOG_CACHE
+        _ITEM_CATALOG_CACHE = {
+            "names": names,
+            "cards": cards,
+            "equips": equips,
+        }
+        return _ITEM_CATALOG_CACHE
 
 
 def get_item_tier(nameid: int, item_name: str = "") -> int:

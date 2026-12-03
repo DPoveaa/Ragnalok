@@ -25,16 +25,10 @@
   "flee_action": "fly_wing",
   "sit_rest_enabled": true,
   "auto_skills_enabled": false,
-  "patrol_ab_enabled": true,
+  "patrol_ab_enabled": false,
   "nav_mode": "EXPLORE_MAP",
-  "patrol_ab_point_a": [
-    159,
-    40
-  ],
-  "patrol_ab_point_b": [
-    117,
-    73
-  ],
+  "patrol_ab_point_a": null,
+  "patrol_ab_point_b": null,
   "patrol_ab_loot": true,
   "patrol_ab_farm": true,
   "hud_pause_on_drawer": true,
@@ -56,9 +50,12 @@
     "Asa de Mosca",
     "Asa de Borboleta"
   ],
+  "kafra_protected_items": [
+    601
+  ],
   "restock_items": {},
-  "hud_x": 606,
-  "hud_y": 22,
+  "hud_x": 598,
+  "hud_y": 23,
   "show_item_name": true,
   "show_item_zeny": true,
   "show_item_drop_rate": true,

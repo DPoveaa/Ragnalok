@@ -8,7 +8,9 @@ import threading
 import zlib
 
 _GRF_CACHE_LOCK = threading.Lock()
+_GRF_PARSE_LOCK = threading.Lock()
 _GRF_INDEX_CACHE: dict[tuple[str, int, int], dict[str, tuple[int, int, int, int, int]]] = {}
+_MAX_GRF_TABLE_BYTES = 512 * 1024 * 1024
 
 # Permutações e tabelas de substituição para o round DES legado de GRF.
 _GRF_DES_IP = (
@@ -144,69 +146,110 @@ class GrfReader:
                     return
 
         parsed: dict[str, tuple[int, int, int, int, int]] = {}
+        raw_table: bytes = b""
         try:
-            with open(self.path, "rb") as f:
-                header = f.read(46)
-                if len(header) < 46:
-                    return
-                if not (header.startswith(b"Master of Magic\0") or header.startswith(b"Event Horizon\0")):
-                    return
-                version = struct.unpack_from("<I", header, 42)[0]
-                major = (version >> 8) & 0xFF
-                is_64 = (major == 3 and header[35] == header[36] == header[37] == 0)
-                if is_64:
-                    table_offset = struct.unpack_from("<q", header, 30)[0]
-                    f.seek(46 + table_offset + 4)
-                    size_hdr = f.read(8)
-                    if len(size_hdr) < 8:
+            with _GRF_PARSE_LOCK:
+                if cache_key is not None:
+                    with _GRF_CACHE_LOCK:
+                        cached = _GRF_INDEX_CACHE.get(cache_key)
+                        if cached is not None:
+                            self.entries = cached
+                            return
+                with open(self.path, "rb") as f:
+                    file_size = st.st_size if cache_key is not None else self.path.stat().st_size
+                    header = f.read(46)
+                    if len(header) < 46:
                         return
-                    compressed_size, _uncompressed_size = struct.unpack("<II", size_hdr)
-                    if compressed_size <= 0:
+                    if not (header.startswith(b"Master of Magic\0") or header.startswith(b"Event Horizon\0")):
                         return
-                    comp_data = f.read(compressed_size)
-                    if len(comp_data) != compressed_size:
+                    version = struct.unpack_from("<I", header, 42)[0]
+                    major = (version >> 8) & 0xFF
+                    is_64 = (major == 3 and header[35] == header[36] == header[37] == 0)
+                    if is_64:
+                        table_offset = struct.unpack_from("<q", header, 30)[0]
+                        seek_pos = 46 + table_offset + 4
+                        if table_offset < 0 or seek_pos + 8 > file_size:
+                            return
+                        f.seek(seek_pos)
+                        size_hdr = f.read(8)
+                        if len(size_hdr) < 8:
+                            return
+                        compressed_size, uncompressed_size = struct.unpack("<II", size_hdr)
+                        if (
+                            compressed_size <= 0
+                            or compressed_size > _MAX_GRF_TABLE_BYTES
+                            or seek_pos + 8 + compressed_size > file_size
+                            or uncompressed_size > _MAX_GRF_TABLE_BYTES
+                        ):
+                            return
+                        comp_data = f.read(compressed_size)
+                        if len(comp_data) != compressed_size:
+                            return
+                        decomp = zlib.decompressobj()
+                        raw_table = decomp.decompress(comp_data, _MAX_GRF_TABLE_BYTES)
+                        del comp_data
+                        unpack = struct.Struct("<IIIBq").unpack_from
+                        trailer = 21
+                    elif major in (2, 3):
+                        table_offset = struct.unpack_from("<I", header, 30)[0]
+                        seek_pos = 46 + table_offset
+                        if seek_pos + 8 > file_size:
+                            return
+                        f.seek(seek_pos)
+                        size_hdr = f.read(8)
+                        if len(size_hdr) < 8:
+                            return
+                        compressed_size, uncompressed_size = struct.unpack("<II", size_hdr)
+                        if (
+                            compressed_size <= 0
+                            or compressed_size > _MAX_GRF_TABLE_BYTES
+                            or seek_pos + 8 + compressed_size > file_size
+                            or uncompressed_size > _MAX_GRF_TABLE_BYTES
+                        ):
+                            return
+                        comp_data = f.read(compressed_size)
+                        if len(comp_data) != compressed_size:
+                            return
+                        decomp = zlib.decompressobj()
+                        raw_table = decomp.decompress(comp_data, _MAX_GRF_TABLE_BYTES)
+                        del comp_data
+                        unpack = struct.Struct("<IIIBI").unpack_from
+                        trailer = 17
+                    else:
                         return
-                    raw_table = zlib.decompress(comp_data)
-                    unpack = struct.Struct("<IIIBq").unpack_from
-                    trailer = 21
-                elif major in (2, 3):
-                    table_offset = struct.unpack_from("<I", header, 30)[0]
-                    f.seek(46 + table_offset)
-                    size_hdr = f.read(8)
-                    if len(size_hdr) < 8:
-                        return
-                    compressed_size, _uncompressed_size = struct.unpack("<II", size_hdr)
-                    if compressed_size <= 0:
-                        return
-                    comp_data = f.read(compressed_size)
-                    if len(comp_data) != compressed_size:
-                        return
-                    raw_table = zlib.decompress(comp_data)
-                    unpack = struct.Struct("<IIIBI").unpack_from
-                    trailer = 17
-                else:
-                    return
 
                 pos = 0
                 total = len(raw_table)
                 find = raw_table.find
                 while pos < total:
-                    end = find(b"\0", pos)
+                    search_end = min(total, pos + 1024)
+                    end = find(b"\0", pos, search_end)
                     if end < 0:
                         break
                     name_bytes = raw_table[pos:end]
                     pos = end + 1
                     if pos + trailer > total:
                         break
-                    c, ca, u, fl, off = unpack(raw_table, pos)
+                    entry_hdr = raw_table[pos:pos + trailer]
+                    if len(entry_hdr) != trailer:
+                        break
+                    c, ca, u, fl, off = unpack(entry_hdr, 0)
                     pos += trailer
-                    if not (fl & 0x01):
+                    if not name_bytes or len(name_bytes) > 512 or not (fl & 0x01) or off < 0:
                         continue
-                    name_str = name_bytes.decode("cp949", errors="replace").lower().replace("/", "\\")
+                    if name_bytes.isascii():
+                        name_str = name_bytes.decode("ascii").lower().replace("/", "\\")
+                    else:
+                        try:
+                            name_str = name_bytes.decode("cp949", errors="replace").lower().replace("/", "\\")
+                        except (UnicodeError, MemoryError):
+                            name_str = name_bytes.decode("latin-1", errors="replace").lower().replace("/", "\\")
                     parsed[name_str] = (off, c, ca, u, fl)
         except Exception as exc:
             print(f"[GrfReader] Aviso ao ler GRF ({self.path}): {exc}", flush=True)
             return
+        finally:
+            raw_table = b""
 
         self.entries = parsed
         if cache_key is not None and parsed:

@@ -15,6 +15,8 @@ import math
 from pathlib import Path
 import struct
 import sys
+import threading
+import time
 
 PROCESS_VM_READ = 0x0010
 PROCESS_QUERY_INFORMATION = 0x0400
@@ -23,6 +25,10 @@ TH32CS_SNAPPROCESS = 0x00000002
 TH32CS_SNAPMODULE = 0x00000008
 TH32CS_SNAPMODULE32 = 0x00000010
 INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+MEM_COMMIT = 0x1000
+PAGE_NOACCESS = 0x01
+PAGE_GUARD = 0x100
+_READABLE_PAGE_PROTECTS = frozenset({0x02, 0x04, 0x08, 0x20, 0x40, 0x80})
 
 CELL_SIZE = 5.0
 
@@ -34,6 +40,11 @@ DEFAULT_OFFSETS = {
     "mode_mgr_cur_mode_offset": 0x04,
     "mode_mgr_active_offset": 0x58,
     "game_mode_view_offset": 0xD0,
+    "game_mode_world_offset": 0xCC,
+    "world_actor_list_offset": 0x10,
+    "world_player_offset": 0x2C,
+    "actor_pos_offset": 0x10,
+    "actor_gid_offset": 0x114,
     "view_matrix_offset": 0x98,
     "renderer_xscale_offset": 0x0C,
     "renderer_yscale_offset": 0x10,
@@ -64,7 +75,7 @@ class _MODULEENTRY32W(ctypes.Structure):
         ("th32ProcessID", wintypes.DWORD),
         ("GlblcntUsage", wintypes.DWORD),
         ("ProccntUsage", wintypes.DWORD),
-        ("modBaseAddr", ctypes.POINTER(ctypes.c_byte)),
+        ("modBaseAddr", ctypes.c_void_p),
         ("modBaseSize", wintypes.DWORD),
         ("hModule", wintypes.HMODULE),
         ("szModule", wintypes.WCHAR * 256),
@@ -72,7 +83,20 @@ class _MODULEENTRY32W(ctypes.Structure):
     ]
 
 
-_kernel32 = ctypes.windll.kernel32
+class _MEMORY_BASIC_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("BaseAddress", ctypes.c_void_p),
+        ("AllocationBase", ctypes.c_void_p),
+        ("AllocationProtect", wintypes.DWORD),
+        ("PartitionId", wintypes.WORD),
+        ("RegionSize", ctypes.c_size_t),
+        ("State", wintypes.DWORD),
+        ("Protect", wintypes.DWORD),
+        ("Type", wintypes.DWORD),
+    ]
+
+
+_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 _OpenProcess = _kernel32.OpenProcess
 _OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 _OpenProcess.restype = wintypes.HANDLE
@@ -90,6 +114,15 @@ _ReadProcessMemory.argtypes = [
     ctypes.POINTER(ctypes.c_size_t),
 ]
 _ReadProcessMemory.restype = wintypes.BOOL
+
+_VirtualQueryEx = _kernel32.VirtualQueryEx
+_VirtualQueryEx.argtypes = [
+    wintypes.HANDLE,
+    ctypes.c_void_p,
+    ctypes.POINTER(_MEMORY_BASIC_INFORMATION),
+    ctypes.c_size_t,
+]
+_VirtualQueryEx.restype = ctypes.c_size_t
 
 _GetExitCodeProcess = _kernel32.GetExitCodeProcess
 _GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
@@ -140,6 +173,11 @@ def load_camera_offsets() -> dict:
                 "mode_mgr_cur_mode_offset",
                 "mode_mgr_active_offset",
                 "game_mode_view_offset",
+                "game_mode_world_offset",
+                "world_actor_list_offset",
+                "world_player_offset",
+                "actor_pos_offset",
+                "actor_gid_offset",
                 "view_matrix_offset",
                 "renderer_xscale_offset",
                 "renderer_yscale_offset",
@@ -191,7 +229,8 @@ def get_module_base(pid: int, module_name: str = "Ragexe.exe") -> int | None:
             return None
         while True:
             if mod.szModule.lower() == target:
-                return ctypes.cast(mod.modBaseAddr, ctypes.c_void_p).value
+                base_val = int(mod.modBaseAddr or 0)
+                return base_val if base_val else None
             if not _Module32NextW(snap, ctypes.byref(mod)):
                 break
     finally:
@@ -224,6 +263,48 @@ def world_to_screen(
     return (sx, sy)
 
 
+def validate_view_projection(
+    view_proj_matrix: tuple[float, ...] | None,
+    player_cell: tuple[float, float] | None,
+    viewport: tuple[int, int, int, int] | None,
+    *,
+    nearby_mob_cells: tuple[tuple[float, float], ...] | list[tuple[float, float]] = (),
+    map_size: tuple[int, int] | None = None,
+) -> bool:
+    """Validate that a ViewProjection matrix projects the player into the center region (20%..80%)
+    and nearby mobs (dist <= 20 cells) within [-0.2*W .. 1.2*W]."""
+    if view_proj_matrix is None or viewport is None or len(viewport) < 4:
+        return True
+    vp_w, vp_h = float(viewport[2]), float(viewport[3])
+    if vp_w <= 0.0 or vp_h <= 0.0:
+        return True
+    if player_cell is not None and len(player_cell) >= 2 and all(math.isfinite(v) for v in player_cell[:2]):
+        px, py = float(player_cell[0]), float(player_cell[1])
+        wx, wy, wz = cell_to_world(px, py, 0.0, map_size)
+        pt = world_to_screen(wx, wy, wz, view_proj_matrix, vp_w, vp_h)
+        if pt is None:
+            return False
+        if not (0.20 * vp_w <= pt[0] <= 0.80 * vp_w and 0.20 * vp_h <= pt[1] <= 0.80 * vp_h):
+            return False
+        if nearby_mob_cells:
+            near = [
+                (float(mx), float(my))
+                for mx, my in nearby_mob_cells
+                if math.isfinite(mx) and math.isfinite(my) and math.hypot(mx - px, my - py) <= 20.0
+            ]
+            if near:
+                any_in_band = False
+                for mx, my in near:
+                    mwx, mwy, mwz = cell_to_world(mx, my, 0.0, map_size)
+                    mpt = world_to_screen(mwx, mwy, mwz, view_proj_matrix, vp_w, vp_h)
+                    if mpt is not None and (-0.20 * vp_w <= mpt[0] <= 1.20 * vp_w):
+                        any_in_band = True
+                        break
+                if not any_in_band:
+                    return False
+    return True
+
+
 def cell_to_world(
     cell_x: float,
     cell_y: float,
@@ -242,11 +323,28 @@ def cell_to_world(
     return (wx, float(gat_height), wz)
 
 
+def world_to_cell(
+    world_x: float,
+    world_z: float,
+    map_size: tuple[int, int] | None,
+    world_scale: float = CELL_SIZE,
+) -> tuple[float, float]:
+    """Convert Ragexe CView/CWorld 3D (x, z) coordinates to continuous float map cell (x, y)."""
+    inv_scale = 1.0 / (world_scale or CELL_SIZE)
+    if map_size is not None and map_size[0] > 0 and map_size[1] > 0:
+        mw, mh = float(map_size[0]), float(map_size[1])
+        fx = float(world_x) * inv_scale + mw * 0.5 - 0.5
+        fy = float(world_z) * inv_scale + mh * 0.5 - 0.5
+        return (fx, fy)
+    return (float(world_x) * inv_scale, float(world_z) * inv_scale)
+
+
 class RagexeCameraReader:
     """Reads CView::m_viewMatrix (64-byte block) and CRenderer projection scales via ctypes RPM."""
 
     def __init__(self, pid: int | None = None, offsets: dict | None = None):
         self._offsets = offsets or load_camera_offsets()
+        self._lock = threading.RLock()
         self._pid: int | None = int(pid) if pid else None
         self._handle: int | None = None
         self._base_va: int | None = None
@@ -257,11 +355,18 @@ class RagexeCameraReader:
         self._xscale: float = 0.0
         self._yscale: float = 0.0
         self._last_scale_check_vp: tuple[int, int] | None = None
+        self._last_resolve_fail_ts: float = 0.0
+        self._last_matrix_read_ts: float = 0.0
+        self._last_matrix_cache: tuple[float, ...] | None = None
+        self._last_state_read_ts: float = 0.0
+        self._last_state_cache: dict | None = None
+        self._relock_not_before: float = 0.0
 
-        # Preallocated 64-byte buffer for zero-allocation ReadProcessMemory per frame
-        self._buf64 = (ctypes.c_ubyte * 64)()
-        self._buf4 = (ctypes.c_ubyte * 4)()
-        self._buf8 = (ctypes.c_ubyte * 8)()
+        # Preallocated string buffers for zero-allocation ReadProcessMemory per frame
+        self._buf64 = ctypes.create_string_buffer(64)
+        self._buf12 = ctypes.create_string_buffer(12)
+        self._buf4 = ctypes.create_string_buffer(4)
+        self._buf8 = ctypes.create_string_buffer(8)
         self._bytes_read = ctypes.c_size_t(0)
 
     @property
@@ -273,26 +378,36 @@ class RagexeCameraReader:
         return self._view_matrix_va
 
     def close(self) -> None:
-        if self._handle:
-            try:
-                _CloseHandle(self._handle)
-            except Exception:
-                pass
-        self._handle = None
-        self._base_va = None
-        self._reset_pointers()
+        with self._lock:
+            if self._handle:
+                try:
+                    _CloseHandle(self._handle)
+                except Exception:
+                    pass
+            self._handle = None
+            self._base_va = None
+            self._reset_pointers()
 
     def _reset_pointers(self) -> None:
         self._view_matrix_va = None
         self._renderer_va = None
         self._cached_mode_ptr = 0
+        self._last_matrix_cache = None
+        self._last_state_cache = None
         self._cached_view_ptr = 0
         self._xscale = 0.0
         self._yscale = 0.0
         self._last_scale_check_vp = None
 
+    def schedule_relock(self, delay_s: float = 0.45, *, invalidate: bool = True) -> None:
+        """Invalidate locked pointers and defer re-lock until delay_s elapses."""
+        with self._lock:
+            if invalidate:
+                self._reset_pointers()
+            self._relock_not_before = time.monotonic() + max(0.0, float(delay_s))
+
     def _is_process_alive(self) -> bool:
-        if not self._handle:
+        if not self._handle or self._handle == INVALID_HANDLE_VALUE:
             return False
         code = wintypes.DWORD(0)
         if not _GetExitCodeProcess(self._handle, ctypes.byref(code)):
@@ -308,6 +423,11 @@ class RagexeCameraReader:
             self._pid = find_process_id(proc_name)
         if not self._pid:
             return False
+        try:
+            from themida_send_emu import enable_se_debug_privilege
+            enable_se_debug_privilege()
+        except Exception:
+            pass
         h = _OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, False, self._pid)
         if not h:
             self._pid = None
@@ -321,26 +441,70 @@ class RagexeCameraReader:
         self._base_va = base
         return True
 
+    def _is_readable_range(self, va: int, size: int) -> bool:
+        if (
+            not self._handle
+            or self._handle == INVALID_HANDLE_VALUE
+            or not isinstance(va, int)
+            or va < 0x10000
+            or size <= 0
+            or (va + size) > 0x7FFFFFFF
+        ):
+            return False
+        cur = va
+        end = va + size
+        mbi = _MEMORY_BASIC_INFORMATION()
+        mbi_size = ctypes.sizeof(mbi)
+        while cur < end:
+            if _VirtualQueryEx(self._handle, ctypes.c_void_p(cur), ctypes.byref(mbi), mbi_size) != mbi_size:
+                return False
+            if mbi.State != MEM_COMMIT:
+                return False
+            prot = int(mbi.Protect or 0)
+            if (prot & (PAGE_GUARD | PAGE_NOACCESS)) != 0 or (prot & 0xFF) not in _READABLE_PAGE_PROTECTS:
+                return False
+            base_addr = int(mbi.BaseAddress or 0)
+            reg_size = int(mbi.RegionSize or 0)
+            if reg_size <= 0 or base_addr + reg_size <= cur:
+                return False
+            cur = base_addr + reg_size
+        return True
+
     def _read_u32(self, va: int) -> int | None:
+        if not self._is_readable_range(va, 4):
+            return None
         if not _ReadProcessMemory(self._handle, ctypes.c_void_p(va), self._buf4, 4, ctypes.byref(self._bytes_read)):
             return None
         if self._bytes_read.value != 4:
             return None
-        return struct.unpack_from("<I", self._buf4, 0)[0]
+        return struct.unpack("<I", self._buf4.raw)[0]
 
     def _read_2f(self, va: int) -> tuple[float, float] | None:
+        if not self._is_readable_range(va, 8):
+            return None
         if not _ReadProcessMemory(self._handle, ctypes.c_void_p(va), self._buf8, 8, ctypes.byref(self._bytes_read)):
             return None
         if self._bytes_read.value != 8:
             return None
-        return struct.unpack_from("<2f", self._buf8, 0)
+        return struct.unpack("<2f", self._buf8.raw)
+
+    def _read_3f(self, va: int) -> tuple[float, float, float] | None:
+        if not self._is_readable_range(va, 12):
+            return None
+        if not _ReadProcessMemory(self._handle, ctypes.c_void_p(va), self._buf12, 12, ctypes.byref(self._bytes_read)):
+            return None
+        if self._bytes_read.value != 12:
+            return None
+        return struct.unpack("<3f", self._buf12.raw)
 
     def _read_64(self, va: int) -> tuple[float, ...] | None:
+        if not self._is_readable_range(va, 64):
+            return None
         if not _ReadProcessMemory(self._handle, ctypes.c_void_p(va), self._buf64, 64, ctypes.byref(self._bytes_read)):
             return None
         if self._bytes_read.value != 64:
             return None
-        return struct.unpack_from("<16f", self._buf64, 0)
+        return struct.unpack("<16f", self._buf64.raw)
 
     def _resolve_pointers(self, vp_size: tuple[int, int] | None = None) -> bool:
         if not self._ensure_attached():
@@ -393,15 +557,25 @@ class RagexeCameraReader:
         self, viewport: tuple[int, int, int, int] | None = None
     ) -> tuple[float, ...] | None:
         """Read ONLY 64 bytes of CView::m_viewMatrix per frame and return 4x4 row-major ViewProjection matrix."""
+        now = time.monotonic()
+        if now < self._relock_not_before:
+            return None
         vp_size = (int(viewport[2]), int(viewport[3])) if viewport and len(viewport) >= 4 else None
 
         if self._view_matrix_va is None or self._xscale <= 0.0 or vp_size != self._last_scale_check_vp:
-            if not self._resolve_pointers(vp_size):
+            if (now - self._last_resolve_fail_ts) < 0.25:
                 return None
+            if not self._resolve_pointers(vp_size):
+                self._last_resolve_fail_ts = now
+                return None
+
+        if self._last_matrix_cache is not None and (now - self._last_matrix_read_ts) < 0.008:
+            return self._last_matrix_cache
 
         raw16 = self._read_64(self._view_matrix_va)
         if raw16 is None:
             self._reset_pointers()
+            self._last_resolve_fail_ts = now
             return None
 
         # Validate orthonormal 3x3 rotation part of CView::m_viewMatrix (first 12 floats)
@@ -415,9 +589,11 @@ class RagexeCameraReader:
         norm1 = r10 * r10 + r11 * r11 + r12 * r12
         if not (0.95 <= norm0 <= 1.05 and 0.95 <= norm1 <= 1.05):
             self._reset_pointers()
+            self._last_resolve_fail_ts = now
             return None
         if not (math.isfinite(tx) and math.isfinite(ty) and math.isfinite(tz)):
             self._reset_pointers()
+            self._last_resolve_fail_ts = now
             return None
 
         sx = self._xscale
@@ -427,28 +603,127 @@ class RagexeCameraReader:
         m14 = -15000.0 / 1490.0
 
         # Row-major 4x4 ViewProjection = V(4x3) * P(4x4)
-        return (
+        mat = (
             r00 * sx, r01 * sy, r02 * m10, r02,
             r10 * sx, r11 * sy, r12 * m10, r12,
             r20 * sx, r21 * sy, r22 * m10, r22,
             tx * sx,  ty * sy,  tz * m10 + m14, tz,
         )
+        self._last_matrix_read_ts = now
+        self._last_matrix_cache = mat
+        return mat
+
+    def read_world_positions(
+        self, max_actors: int = 512
+    ) -> tuple[tuple[float, float, float] | None, int | None, dict[int, tuple[float, float, float]]]:
+        """Read continuous 3D positions (x, y, z) for CWorld::m_player and CWorld::m_actorList."""
+        mode_ptr = self._cached_mode_ptr
+        if not mode_ptr or mode_ptr < 0x10000 or not self._handle:
+            return (None, None, {})
+        off = self._offsets
+        world_ptr = self._read_u32(mode_ptr + off["game_mode_world_offset"])
+        if not world_ptr or world_ptr < 0x10000:
+            return (None, None, {})
+
+        pos_off = off["actor_pos_offset"]
+        gid_off = off["actor_gid_offset"]
+
+        def _valid_pos(pos: tuple[float, float, float] | None) -> bool:
+            return (
+                pos is not None
+                and all(math.isfinite(v) and abs(v) < 100000.0 for v in pos)
+            )
+
+        player_pos: tuple[float, float, float] | None = None
+        player_gid: int | None = None
+        player_ptr = self._read_u32(world_ptr + off["world_player_offset"])
+        if player_ptr and player_ptr >= 0x10000:
+            p_pos = self._read_3f(player_ptr + pos_off)
+            if _valid_pos(p_pos):
+                player_pos = p_pos
+            p_gid = self._read_u32(player_ptr + gid_off)
+            if p_gid:
+                player_gid = p_gid
+
+        actors: dict[int, tuple[float, float, float]] = {}
+        head = self._read_u32(world_ptr + off["world_actor_list_offset"])
+        if head and head >= 0x10000:
+            node = self._read_u32(head)
+            visited = 0
+            seen_nodes: set[int] = set()
+            while node and node >= 0x10000 and node != head and node not in seen_nodes and visited < max_actors:
+                seen_nodes.add(node)
+                visited += 1
+                actor_ptr = self._read_u32(node + 0x08)
+                if actor_ptr and actor_ptr >= 0x10000:
+                    gid = self._read_u32(actor_ptr + gid_off)
+                    if gid:
+                        a_pos = self._read_3f(actor_ptr + pos_off)
+                        if _valid_pos(a_pos):
+                            actors[gid] = a_pos
+                next_node = self._read_u32(node)
+                if not next_node or next_node == node:
+                    break
+                node = next_node
+
+        return (player_pos, player_gid, actors)
 
     def read_camera_state(
         self,
         *,
         viewport: tuple[int, int, int, int] | None = None,
+        player_cell: tuple[float, float] | None = None,
+        nearby_mob_cells: tuple[tuple[float, float], ...] | list[tuple[float, float]] = (),
+        map_size: tuple[int, int] | None = None,
         **_kwargs,
     ) -> dict | None:
-        """Return camera state dict with the 4x4 ViewProjection matrix, or None if unavailable."""
-        vp_mat = self.read_view_projection_matrix(viewport=viewport)
-        if vp_mat is None:
-            return None
-        return {
-            "view_proj": vp_mat,
-            "view_matrix_va": hex(self._view_matrix_va) if self._view_matrix_va else None,
-            "world_coord_mode": self._offsets.get("world_coord_mode", "centered_xz_ydown"),
-        }
+        """Return camera state dict with the 4x4 ViewProjection matrix and 3D world positions."""
+        with self._lock:
+            now = time.monotonic()
+            if not self._ensure_attached():
+                self._reset_pointers()
+                self._last_state_cache = None
+                return None
+            was_locked = self.is_locked
+            if was_locked and self._last_state_cache is not None and (now - self._last_state_read_ts) < 0.008:
+                return self._last_state_cache
+            vp_mat = self.read_view_projection_matrix(viewport=viewport)
+            if vp_mat is None:
+                self._last_state_cache = None
+                return None
+            if not was_locked and not validate_view_projection(
+                vp_mat, player_cell, viewport, nearby_mob_cells=nearby_mob_cells, map_size=map_size
+            ):
+                self._reset_pointers()
+                self._last_resolve_fail_ts = now
+                self._last_state_cache = None
+                return None
+            player_pos, player_gid, actor_positions = self.read_world_positions()
+            if not was_locked and player_cell is None and viewport is not None and len(viewport) >= 4:
+                vp_w, vp_h = float(viewport[2]), float(viewport[3])
+                if vp_w > 0.0 and vp_h > 0.0:
+                    if player_pos is None:
+                        self._reset_pointers()
+                        self._last_resolve_fail_ts = now
+                        self._last_state_cache = None
+                        return None
+                    pt = world_to_screen(player_pos[0], player_pos[1], player_pos[2], vp_mat, vp_w, vp_h)
+                    if pt is None or not (0.20 * vp_w <= pt[0] <= 0.80 * vp_w and 0.20 * vp_h <= pt[1] <= 0.80 * vp_h):
+                        self._reset_pointers()
+                        self._last_resolve_fail_ts = now
+                        self._last_state_cache = None
+                        return None
+            state = {
+                "view_proj": vp_mat,
+                "view_matrix_va": hex(self._view_matrix_va) if self._view_matrix_va else None,
+                "world_coord_mode": self._offsets.get("world_coord_mode", "centered_xz_ydown"),
+                "player_world_pos": player_pos,
+                "player_gid": player_gid,
+                "actor_world_positions": actor_positions,
+            }
+            self._last_state_read_ts = now
+            self._last_state_cache = state
+            return state
 
 
 Win32CamReader = RagexeCameraReader

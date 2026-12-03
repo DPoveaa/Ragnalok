@@ -128,6 +128,7 @@ KNOWN_PACKET_SIZES = {
     0x0362: 6,   # CZ_ITEM_PICKUP2 (7B no fio com trailer de 1B)
     0x0437: 7,   # CZ_REQUEST_ACT2 (8B no fio com trailer de 1B)
     0x00B2: 3,   # CZ_RESTART (4B no fio com trailer de 1B)
+    0x00B3: 3,   # ZC_RESTART_ACK (3B: <HB)
     0x0080: 7,
     0x0086: 16,
     0x0087: 12,
@@ -140,6 +141,7 @@ KNOWN_PACKET_SIZES = {
     0x0291: 4,
     0x08C8: 34,
     0x0088: 10,
+    0x0139: 16,  # ZC_ATTACK_FAILURE_FOR_DISTANCE
     0x00B0: 8,
     0x00B1: 8,
     0x0ACB: 12,
@@ -235,7 +237,11 @@ log_sc_packets: bool = True           # exibe pacotes S->C traduzidos
 log_verbose_packets: bool = False     # exibe pacotes repetitivos de alta frequência (--verbose)
 
 KEEPALIVE_OPCODES = frozenset({0x0360, 0x007F, 0x0B1C})
-NOISY_OPCODES = frozenset({0x00B0, 0x00B1, 0x0141, 0x0446, 0x0984, 0x00BE})
+NOISY_OPCODES = frozenset({
+    0x00B0, 0x00B1, 0x0141, 0x0446, 0x0984, 0x00BE,
+    0x09FD, 0x09FE, 0x09FF, 0x01D0, 0x043F,
+    0x0080, 0x0087, 0x009C, 0x0229, 0x0A30,
+})
 
 # Âncoras usadas pelo auto-aprendizado de tamanhos desconhecidos
 ANCHOR_OPCODES = frozenset({0x007F, 0x0080, 0x0086, 0x00B0, 0x00B1, 0x08C8, 0x09FF})
@@ -254,6 +260,8 @@ OPCODE_CATALOG: dict[int, dict] = {
              "fields": ("src_id@2:u32", "dst_id@6:u32", "damage@22:u32", "div@26:u16", "type@28:u8")},
     0x08C8: {"dir": "S->C", "name": "ZC_NOTIFY_ACT3",          "desc_pt": "Notificar ação extendida (dano 32b)"},
     0x0088: {"dir": "S->C", "name": "ZC_STOPMOVE",             "desc_pt": "Parar movimento de entidade"},
+    0x0139: {"dir": "S->C", "name": "ZC_ATTACK_FAILURE_FOR_DISTANCE", "desc_pt": "Falha de ataque por distância",
+             "fields": ("target_aid@2:u32", "target_x@6:u16", "target_y@8:u16")},
     # ── Habilidades ───────────────────────────────────────────────────────────
     0x0438: {"dir": "C->S", "name": "CZ_USE_SKILL",            "desc_pt": "Usar habilidade em alvo",
              "fields": ("skill_lv@2:u16", "skill_id@4:u16", "target_id@6:u32")},
@@ -321,6 +329,8 @@ OPCODE_CATALOG: dict[int, dict] = {
     0x0146: {"dir": "C->S", "name": "CZ_CLOSE_DIALOG",         "desc_pt": "Fechar diálogo do NPC",
              "fields": ("aid@2:u32",)},
     0x00B2: {"dir": "C->S", "name": "CZ_RESTART",              "desc_pt": "Solicitar respawn / voltar ao ponto de retorno",
+             "fields": ("type@2:u8",)},
+    0x00B3: {"dir": "S->C", "name": "ZC_RESTART_ACK",          "desc_pt": "Confirmação de respawn / seleção de char",
              "fields": ("type@2:u8",)},
     0x00B4: {"dir": "S->C", "name": "ZC_SAY_DIALOG",           "desc_pt": "Diálogo do NPC (texto)"},
     0x00B5: {"dir": "S->C", "name": "ZC_WAIT_DIALOG",          "desc_pt": "Aguardar ação no diálogo"},
@@ -742,6 +752,13 @@ KAFRA_MENU_TOKENS = {
     "iWe0AQ": "Armazém 1",  # 0x01B46789
     "ime0AQ": "Armazém 2",  # 0x01B4678A
     "i2e0AQ": "Armazém 3",  # 0x01B4678B
+    # LATAM msgstringtable tokens observados em 0x00B7 para Kafra
+    "Eb/1CQ": "Salvar Ponto de Retorno",
+    "Er/1CQ": "Usar o Armazém",
+    "E7/1CQ": "Serviço de Teleporte",
+    "FL/1CQ": "Alugar um Carrinho",
+    "Fb/1CQ": "Informações",
+    "Fr/1CQ": "Cancelar",
 }
 _KAFRA_MENU_LABELS_BY_ID = {
     int.from_bytes(base64.b64decode(token + "=="), "little"): label
@@ -757,7 +774,7 @@ KNOWN_SYNC_OPCODES = (
     | set(KNOWN_PACKET_SIZES.keys())
     | {
         0x0080, 0x0086, 0x0087, 0x0088, 0x008A, 0x008E, 0x0091, 0x00A0, 0x00A1,
-        0x00B4, 0x00B5, 0x00B6, 0x00B7, 0x011C,
+        0x00B4, 0x00B5, 0x00B6, 0x00B7, 0x011C, 0x01B3,
         0x01FF, 0x0283, 0x0295, 0x02E1, 0x08C8, 0x09DF, 0x0B18,
         0x0095, 0x0195, 0x0136, 0x0137, 0x00D7, 0x00D8,
         0x00FE, 0x02C6, 0x00E5, 0x01F4, 0x0207,  # Convites modais (Party, Troca, Amizade)
@@ -776,7 +793,11 @@ def u32(data, offset):
 
 def _decode_npc_dialog_text(data, *, prefer_utf8=False):
     payload = data[8:u16(data, 2)].replace(b"\x00", b"")
-    encodings = ("utf-8", "cp1252") if prefer_utf8 else ("cp1252",)
+    encodings = (
+        ("utf-8", "cp949", "euc-kr", "cp1252", "latin1")
+        if prefer_utf8
+        else ("cp949", "euc-kr", "utf-8", "cp1252", "latin1")
+    )
     for encoding in encodings:
         try:
             text = payload.decode(encoding)
@@ -784,7 +805,7 @@ def _decode_npc_dialog_text(data, *, prefer_utf8=False):
         except UnicodeDecodeError:
             continue
     else:
-        text = payload.decode("latin1")
+        text = payload.decode("latin1", errors="replace")
     return re.sub(r"\^[0-9A-Fa-f]{6}", "", text)
 
 
@@ -1244,8 +1265,8 @@ class Track:
 
     def __init__(self, origin, target, started=0.0, duration=0.0, segments=(), speed_ms=150.0,
                  base_level=1, job_level=1, weight=0, max_weight=1, *, move_start_ts=None):
-        self.origin = origin
-        self.target = target
+        self.origin = (float(origin[0]), float(origin[1]))
+        self.target = (float(target[0]), float(target[1]))
         self.started = started
         self.move_start_ts = started if move_start_ts is None else move_start_ts
         self.duration = duration
@@ -1306,7 +1327,7 @@ class Track:
             path = diagonal_first_path(*origin, *target)
 
         # O primeiro passo pode começar no meio de uma célula durante uma mudança de rota.
-        points = (current, *(path[1:] or (target,)))
+        points = ((float(current[0]), float(current[1])), *((float(p[0]), float(p[1])) for p in (path[1:] or (target,))))
         segments = []
         elapsed_ms = 0.0
         for start, end in zip(points, points[1:]):
@@ -1422,6 +1443,10 @@ class World:
         self._deferred_fov_until: dict[int, float] = {}
         self.mobs_damaged_by_me = {}
         self.mobs_damaged_by_others = {}
+        self.mobs_hp_pct: dict[int, int] = {}
+        self.mobs_hp_drop_ts: dict[int, float] = {}
+        self.mobs_combat_ack_ts: dict[int, float] = {}
+        self.mobs_attack_dist_fail: dict[int, tuple[float, int, int]] = {}
         self._player_attacked_mobs = {}
         self.drop_is_priority = None
         self.last_invite_popup_ts = 0.0
@@ -1469,6 +1494,8 @@ class World:
         self.npc_dialog_opcode = 0
         self.storage_pin_requested = False
         self.storage_pin_result = None
+        self.storage_opening = False
+        self.has_full_login_inventory = False
         self.dialog_menu_options = []
         self.dialog_menu_raw_options = []
         self.dialog_menu_seq = 0
@@ -1489,6 +1516,7 @@ class World:
         }
         self.on_player_move_callback = None
         self.on_map_change_callback = None
+        self.on_camera_relock_callback = None
         self.on_server_move_callback = None
         self.on_map_accept_callback = None
         self.last_warp_from = None
@@ -1624,9 +1652,10 @@ class World:
             return
         if modern:
             destination = data[4]
-        if destination not in (0, 2):
+        is_storage = (destination in (1, 2)) or (modern and self.storage_opening)
+        if not is_storage and destination != 0:
             return
-        target = self.inventory if destination == 0 else self.storage_items
+        target = self.storage_items if is_storage else self.inventory
         equipped = opcode in EQUIP_LISTS
         legacy_stride = stride - 10  # ITID e quatro cartões de 16 bits
         sizes = [(stride, width)]
@@ -1646,14 +1675,15 @@ class World:
                 worn = equipped and bool(u32(data, type_at + 5))
                 flags = data[offset + size - 1]
                 tab = inventory_tab(item_type, flags & (4 if equipped else 2))
-                if index < (2 if destination == 0 else 1) or index in rows or not name_id or not count or item_type > 30:
+                if index < 1 or index in rows or not name_id or not count or item_type > 30:
                     break
                 rows[index] = (name_id, count, tab, worn)
             else:
                 if items is not None and items != rows:
-                    if destination == 0:
+                    if not is_storage:
                         self.inventory_list_valid = self.inventory_ready = False
                         self.inventory_synced = False
+                        self.has_full_login_inventory = False
                     return
                 items = rows
         if items is not None:
@@ -1662,19 +1692,48 @@ class World:
                 for index in self.legacy_item_indices.get(group, ()):
                     target.pop(index, None)
                 self.legacy_item_indices[group] = items.keys()
-                if destination == 0:
+                if not is_storage:
                     self.inventory_ready = True
+                    self.has_full_login_inventory = True
             target.update(items)
-            if destination == 2:
-                self.storage_open = True
-            if destination == 0:
+            if not is_storage:
                 self.inventory_slots = {index: item[1] for index, item in target.items()}
                 if not self.inventory_list_open:
                     self.inventory_synced = True
                     self.inventory_pickup_blocked = False
-        elif destination == 0:
+        elif not is_storage:
             self.inventory_list_valid = self.inventory_ready = False
             self.inventory_synced = False
+
+    def merge_ram_inventory(self, ram_items: dict[int, tuple[int, int, int, bool]]) -> int:
+        """Mescla itens lidos da RAM do Ragexe.exe em world.inventory sem sobrescrever pacotes TCP vivos."""
+        if not ram_items:
+            return 0
+        added = 0
+        with self.lock:
+            if self.has_full_login_inventory:
+                return 0
+            for inv_idx, entry in ram_items.items():
+                try:
+                    idx = int(inv_idx)
+                    name_id = int(entry[0])
+                    amount = int(entry[1])
+                    tab = int(entry[2]) if len(entry) > 2 else 0
+                    worn = bool(entry[3]) if len(entry) > 3 else False
+                except (TypeError, ValueError, IndexError):
+                    continue
+                if not (1 <= idx <= 300) or not (501 <= name_id <= 500000) or not (1 <= amount <= 30000):
+                    continue
+                if idx in self.inventory:
+                    continue
+                self.inventory[idx] = (name_id, amount, tab, worn)
+                self.inventory_slots[idx] = amount
+                added += 1
+            if added > 0:
+                self.highest_inv_index = max([self.highest_inv_index, *self.inventory.keys()])
+                self.inventory_ready = True
+                self.inventory_synced = True
+        return added
 
     @property
     def estimated_slots_used(self) -> int:
@@ -1922,8 +1981,9 @@ class World:
             self.predicted_player = None
             self.storage_capacity = None
             self.storage_open = False
+            self.storage_opening = False
             self.storage_items = {}
-            self.player_id = None
+            self.player_id = self.account_id if preserve_transfer else None
             self.player_hp = 0
             self.player_max_hp = 0
             self.player_is_dead = False
@@ -1993,6 +2053,10 @@ class World:
     def entity_items(self):
         return (((ent.kind, entity_id), ent) for entity_id, ent in self.entities.items())
 
+    @property
+    def player_aid(self):
+        return self.player_id or self.account_id or getattr(self.player, "aid", None)
+
     def is_self_entity(self, *ids):
         own_ids = (self.player_id, self.account_id, getattr(self.player, "aid", None))
         return any(entity_id and entity_id in own_ids for entity_id in ids)
@@ -2047,6 +2111,49 @@ class World:
         self._entity_speed_cache.clear()
         self._entity_last_activity.clear()
         self._deferred_fov_until.clear()
+        self.mobs_hp_pct.clear()
+        self.mobs_hp_drop_ts.clear()
+        self.mobs_combat_ack_ts.clear()
+        self.mobs_attack_dist_fail.clear()
+        self.mobs_damaged_by_me.clear()
+        self.mobs_damaged_by_others.clear()
+        self._player_attacked_mobs.clear()
+        self.recent_dead_mobs.clear()
+        self.recent_drop_gids.clear()
+        self.recent_picked_items.clear()
+        self.recent_seen_drops.clear()
+        self.locked_combat_mob_gid = None
+        self.farm_target_gid = None
+        self.last_player_attacker_gid = None
+        self.last_attack_target_id = None
+        self.last_attack_action = None
+        self.last_mob_attack = (None, None, 0.0)
+        self.pending_pickup = None
+        self.last_pickup_ack = None
+        self.last_pickup_request = None
+
+    def purge_session_entities(self, reason: str = "session_reset") -> None:
+        """Remove 100% das entidades e estado de combate/loot em reconexão TCP, RST/EOF ou troca de mapa."""
+        with self.lock:
+            self._clear_map_entities(reason)
+            self.entity_names.clear()
+            self.vending_aids.clear()
+            self.last_removed_farm_target = None
+            self.last_player_attack_ts = 0.0
+            self.last_player_damage_ts = 0.0
+            self.last_player_aggro_ts = 0.0
+            self.last_attack_ts = 0.0
+            self.last_move_ts = 0.0
+
+    def remove_ghost_entity(self, entity_id: int, reason: str = "GID fantasma") -> None:
+        """Remove uma entidade fantasma (sem resposta S->C) do mundo e limpa seu estado de combate."""
+        with self.lock:
+            self._remove_entity(entity_id, reason=reason)
+            self._clear_entity_combat(entity_id)
+            self._entity_last_activity.pop(entity_id, None)
+            self.mobs_combat_ack_ts.pop(entity_id, None)
+            self.mobs_hp_drop_ts.pop(entity_id, None)
+            self.mobs_attack_dist_fail.pop(entity_id, None)
 
     def _record_vanished_gid(self, *ids):
         for entity_id in ids:
@@ -2133,8 +2240,8 @@ class World:
 
     def snapshot(self, *, include_dialog=False, include_warp=False):
         with self.lock:
+            now_m = time.monotonic()
             if self._deferred_fov_until:
-                now_m = time.monotonic()
                 expired = [eid for eid, dl in self._deferred_fov_until.items() if now_m >= dl]
                 for eid in expired:
                     self._deferred_fov_until.pop(eid, None)
@@ -2144,6 +2251,17 @@ class World:
             player_cell = self.player.cell(frame_time) if self.player else None
             can_prune = player_cell is not None and min(player_cell) > 0 and not self.is_map_loading
             for entity_id, entity in tuple(self.entities.items()):
+                if not self.is_map_loading and entity.kind in ("mob", "drop"):
+                    last_act = max(
+                        float(getattr(entity, "last_seen_ts", 0.0) or 0.0),
+                        float(self._entity_last_activity.get(entity_id, 0.0) or 0.0),
+                        float(getattr(entity, "created_at", 0.0) or 0.0),
+                    )
+                    if last_act > 0.0 and (now_m - last_act) >= 15.0:
+                        self._remove_entity(entity_id, reason="entidade fantasma (15.0s sem pacote do servidor)")
+                        self._clear_entity_combat(entity_id)
+                        self._entity_last_activity.pop(entity_id, None)
+                        continue
                 if (can_prune and entity.kind != "mob" and math.dist(player_cell, entity.track.cell(frame_time)) > 22.0
                         and not (entity.kind == "drop"
                                  and (entity.suspected_other_owner or entity.retry_after
@@ -2204,6 +2322,11 @@ class World:
                 self._map_loading_until = 0.0
                 self.last_map_ready_ts = now
                 self._map_loading_pending = False
+                if self.on_camera_relock_callback is not None:
+                    try:
+                        self.on_camera_relock_callback("0x007D", 0.45)
+                    except Exception:
+                        pass
             elif opcode == 0x0437 and len(data) >= 7:
                 raw_target = u32(data, 2)
                 self.last_attack_target_id = self.aid_to_gid.get(raw_target, raw_target)
@@ -2309,6 +2432,7 @@ class World:
         self.npc_dialog_opcode = opcode
         if opcode == 0x00B6:
             self.storage_pin_result = None
+            dialog.pop("cutin", None)
         dialog.update(
             open=self.npc_dialog_active, active=self.npc_dialog_active,
             type=("say", "wait", "closed", "menu")[opcode - 0x00B4],
@@ -2396,6 +2520,7 @@ class World:
             self.entity_names.clear()
             self.storage_capacity = None
             self.storage_open = False
+            self.storage_opening = False
             self.storage_items.clear()
             self.npc_dialog_active = False
             self.npc_dialog_opcode = 0
@@ -2425,6 +2550,11 @@ class World:
                     self.on_map_change_callback(self.map, self.current_map)
                 except Exception:
                     pass
+            if opcode in (0x0091, 0x0092) and self.on_camera_relock_callback is not None:
+                try:
+                    self.on_camera_relock_callback(f"0x{opcode:04X}", 2.0)
+                except Exception:
+                    pass
             if opcode in ACCEPT and self.on_map_accept_callback is not None:
                 try:
                     self.on_map_accept_callback()
@@ -2435,6 +2565,15 @@ class World:
                     self.on_server_move_callback(name)
                 except Exception:
                     pass
+        elif opcode == 0x00B3:  # ZC_RESTART_ACK
+            if len(data) >= 3 and data[2] == 0:
+                self.player_is_dead = False
+                self.player_is_sitting = False
+                self._map_loading_pending = True
+                self._map_loading_until = time.monotonic() + 2.0
+                self.last_map_warp_ts = time.monotonic()
+                self._clear_map_entities("reinício / seleção de personagem (0x00B3)")
+                self._sync_player_status()
         elif opcode == 0x0091:
             self._map_loading_pending = True
             self._map_loading_until = time.monotonic() + 2.0
@@ -2472,6 +2611,7 @@ class World:
             self.entity_names.clear()
             self.storage_capacity = None
             self.storage_open = False
+            self.storage_opening = False
             self.storage_items.clear()
             self.npc_dialog_active = False
             self.npc_dialog_opcode = 0
@@ -2494,6 +2634,11 @@ class World:
             if self.on_map_change_callback is not None:
                 try:
                     self.on_map_change_callback(self.map, self.current_map)
+                except Exception:
+                    pass
+            if opcode in (0x0091, 0x0092) and self.on_camera_relock_callback is not None:
+                try:
+                    self.on_camera_relock_callback(f"0x{opcode:04X}", 2.0)
                 except Exception:
                     pass
             if opcode in ACCEPT and self.on_map_accept_callback is not None:
@@ -2535,6 +2680,7 @@ class World:
             self.last_mob_attack = (None, None, 0.0)
             self.storage_capacity = None
             self.storage_open = False
+            self.storage_opening = False
             self.storage_items.clear()
             self.npc_dialog_active = False
             self.npc_dialog_opcode = 0
@@ -2559,6 +2705,11 @@ class World:
                     self.on_map_change_callback(self.map, self.current_map)
                 except Exception:
                     pass
+            if opcode in (0x0091, 0x0092) and self.on_camera_relock_callback is not None:
+                try:
+                    self.on_camera_relock_callback(f"0x{opcode:04X}", 2.0)
+                except Exception:
+                    pass
             if opcode in ACCEPT and self.on_map_accept_callback is not None:
                 try:
                     self.on_map_accept_callback()
@@ -2578,6 +2729,10 @@ class World:
             self.player_is_sitting = False
             self.last_player_attack_ts = 0.0
             self._sync_player_status()
+        elif opcode == 0x01B3:
+            img = data[2:66].split(b"\x00", 1)[0].decode("ascii", errors="ignore").strip()
+            if img:
+                self.npc_dialog["cutin"] = img
         elif 0x00B4 <= opcode <= 0x00B7:
             self._apply_npc_dialog(opcode, data)
         elif opcode in (0x01D4, 0x023A):
@@ -2604,6 +2759,13 @@ class World:
             pin_type = u16(data, 2) if len(data) >= 4 else 0
             pin_result = u16(data, 4) if len(data) >= 6 else 0
             self.storage_pin_result = pin_result
+            if pin_result == 0:
+                self.storage_opening = True
+                self.storage_open = False
+                self.storage_capacity = None
+                self.storage_items.clear()
+            else:
+                self.storage_opening = False
             print(
                 f"[TCP S->C] 0x023C (6B) | ZC_ACK_STORE_PASSWORD | type={pin_type} result={pin_result}",
                 flush=True,
@@ -2653,11 +2815,42 @@ class World:
                     self.entities[target_id] = replace(
                         ent, track=stopped, move_start_ts=stopped.move_start_ts, last_seen_ts=time.monotonic(),
                     )
+        elif opcode == 0x0139:  # ZC_ATTACK_FAILURE_FOR_DISTANCE (16B)
+            if len(data) >= 10:
+                target_aid = struct.unpack_from("<I", data, 2)[0]
+                target_x, target_y = struct.unpack_from("<HH", data, 6)
+                real_gid = self.aid_to_gid.get(target_aid, target_aid)
+                now = time.monotonic()
+                now_pc = time.perf_counter()
+                self._touch_entities(now, target_aid)
+                self._touch_entity_activity(real_gid, target_aid, now=now)
+                self.mobs_combat_ack_ts[real_gid] = now
+                self.mobs_combat_ack_ts[target_aid] = now
+                self.mobs_attack_dist_fail[real_gid] = (now, int(target_x), int(target_y))
+                self.mobs_attack_dist_fail[target_aid] = (now, int(target_x), int(target_y))
+                ent = self.entities.get(real_gid)
+                if ent is not None and ent.kind != "drop" and real_gid not in self.vanished_gids:
+                    stopped = Track.stopping((int(target_x), int(target_y)), ent.speed, now_pc, ent.track)
+                    self.entities[real_gid] = replace(
+                        ent, track=stopped, move_start_ts=stopped.move_start_ts, last_seen_ts=now,
+                    )
         elif opcode == 0x0ACB:  # ZC_LONGLONGPAR_CHANGE
             if len(data) >= 12:
                 var_id, value = struct.unpack_from("<HQ", data, 2)
                 if var_id == 20:
                     self._set_player_zeny(value)
+                elif var_id == 24:
+                    val = int(value)
+                    self.player_weight = val
+                    if self.player is None:
+                        self._set_player_track(Track.stationary((0, 0)))
+                    self.player.weight = val
+                elif var_id == 25:
+                    val = max(1, int(value))
+                    self.player_max_weight = val
+                    if self.player is None:
+                        self._set_player_track(Track.stationary((0, 0)))
+                    self.player.max_weight = val
         elif opcode in (0x00B0, 0x00B1):  # ZC_PAR_CHANGE / ZC_LONGPAR_CHANGE
             if len(data) >= 8:
                 var_id, value = struct.unpack_from("<HI", data, 2)
@@ -2671,8 +2864,9 @@ class World:
                     if value < self.player_hp:
                         self.last_player_damage_ts = time.monotonic()
                     self.player_hp = int(value)
-                    if value == 0:
-                        self._mark_player_dead()
+                    if value <= 0:
+                        if not self._map_loading_pending:
+                            self._mark_player_dead()
                     else:
                         now_hp = time.monotonic()
                         if (
@@ -2733,6 +2927,16 @@ class World:
                         movement(data, 6), self.player_speed, started,
                         self.get_gat(), previous=self.player,
                     ))
+                elif self.player is None and ent is None and 100000 <= aid < 100000000 and target_id not in self.vanished_gids:
+                    pts = movement(data, 6)
+                    if self.player_id is None and self.last_walk_pkt is not None:
+                        lw_ts, lw_cell = self.last_walk_pkt
+                        if (time.monotonic() - lw_ts) <= 2.5 and pts and math.dist(lw_cell, pts[-1]) <= 1.5:
+                            self.player_id = aid
+                    self._set_player_track(Track.walking(
+                        pts, self.player_speed, started,
+                        self.get_gat(), previous=self.player,
+                    ))
                 elif ent is not None and ent.kind != "drop" and target_id not in self.vanished_gids:
                     self._touch_entity_activity(aid, target_id)
                     speed = self._entity_speed_cache.get(target_id, ent.speed)
@@ -2742,7 +2946,20 @@ class World:
                     )
         elif opcode in (0x0119, 0x0229, 0x028A, 0x08D2, 0x0977, 0x0A36):
             if len(data) >= 6:
-                self._touch_entities(time.monotonic(), u32(data, 2))
+                now_hp = time.monotonic()
+                gid_hp = u32(data, 2)
+                self._touch_entities(now_hp, gid_hp)
+                if opcode == 0x0A36 and len(data) >= 7:
+                    real_gid = self.aid_to_gid.get(gid_hp, gid_hp)
+                    self._touch_entity_activity(real_gid, gid_hp, now=now_hp)
+                    self.mobs_combat_ack_ts[real_gid] = now_hp
+                    self.mobs_combat_ack_ts[gid_hp] = now_hp
+                    hp_pct = int(data[6])
+                    prev_hp = self.mobs_hp_pct.get(real_gid)
+                    self.mobs_hp_pct[real_gid] = hp_pct
+                    if prev_hp is not None and hp_pct < prev_hp:
+                        self.mobs_hp_drop_ts[real_gid] = now_hp
+                        self.mobs_hp_drop_ts[gid_hp] = now_hp
         elif opcode in (0x00FE, 0x02C6, 0x00E5, 0x01F4, 0x0207):
             self.last_invite_popup_ts = time.monotonic()
         elif opcode in (0x008A, 0x08C8, 0x02E1, 0x013E, 0x07FB, 0x01DE):  # ZC_NOTIFY_ACT / ZC_USESKILL_ACK / ZC_USE_SKILL2
@@ -2771,6 +2988,11 @@ class World:
                     damage = struct.unpack_from(damage_format, data, 22)[0]
                     damage2 = struct.unpack_from(damage_format, data, action_offset + 1)[0]
                     dealt_damage = (damage > 0 or damage2 > 0) and (opcode != 0x08C8 or data[26] == 0)
+                    self._touch_entity_activity(real_src, src_id, real_dst, dst_id, now=now)
+                    self.mobs_combat_ack_ts[real_dst] = now
+                    self.mobs_combat_ack_ts[dst_id] = now
+                    self.mobs_combat_ack_ts[real_src] = now
+                    self.mobs_combat_ack_ts[src_id] = now
                 elif opcode == 0x01DE and len(data) >= KNOWN_PACKET_SIZES[opcode]:
                     dealt_damage = struct.unpack_from("<i", data, 24)[0] > 0
 
@@ -2876,29 +3098,34 @@ class World:
         elif opcode in ITEM_LISTS:
             self._read_item_list(opcode, data)
         elif opcode == 0x0B08 and len(data) >= 5:
-            if data[4] == 0:
+            inv_type = data[4]
+            if self.storage_opening or inv_type in (1, 2):
+                self.storage_items.clear()
+                self.storage_capacity = None
+            elif inv_type == 0:
                 self.inventory.clear()
                 self.inventory_slots.clear()
                 self.inventory_synced = False
                 self.highest_inv_index = 0
                 self.inventory_ready = False
+                self.has_full_login_inventory = False
                 self.inventory_list_valid = True
                 self.inventory_list_open = True
                 for group in ((0, False), (0, True)):
                     self.legacy_item_indices.pop(group, None)
-            elif data[4] == 2:
-                self.storage_items.clear()
-                self.storage_capacity = None
-        elif opcode == 0x0B0B and len(data) >= 4 and data[2] == 0:
-            self.inventory_ready = self.inventory_list_valid
-            self.inventory_list_open = False
-            self.inventory_synced = self.inventory_ready
-            if self.inventory_synced:
-                self.inventory_pickup_blocked = False
+        elif opcode == 0x0B0B and len(data) >= 4:
+            if data[2] == 0 and not self.storage_opening:
+                self.inventory_ready = self.inventory_list_valid
+                self.inventory_list_open = False
+                self.inventory_synced = self.inventory_ready
+                if self.inventory_synced:
+                    self.inventory_pickup_blocked = False
+                    self.has_full_login_inventory = True
         elif opcode in (0x00F2, 0x0B18) and len(data) >= 4:
             if opcode == 0x00F2 and len(data) >= 6:
                 self.storage_capacity = (u16(data, 2), u16(data, 4))
                 self.storage_open = True
+                self.storage_opening = False
                 self.storage_pin_requested = False
             now_mono = time.monotonic()
             if (opcode == 0x0B18 and not self.storage_open and not self.pending_pickup
@@ -2923,6 +3150,7 @@ class World:
             self.npc_dialog["last_update"] = time.monotonic()
             self.storage_capacity = None
             self.storage_open = False
+            self.storage_opening = False
             self.npc_dialog["opcode"] = opcode
             self.storage_items.clear()
             self.highest_inv_index = len(self.inventory_slots)
@@ -2949,6 +3177,23 @@ class World:
                 self.inventory_slots.pop(index, None)
             if count:
                 self.inventory_pickup_blocked = False
+        elif opcode == 0x01C8 and len(data) >= 13:
+            index = u16(data, 2)
+            if len(data) >= 15:
+                nameid, aid, amount, result = u32(data, 4), u32(data, 8), u16(data, 12), data[14]
+            else:
+                nameid, aid, amount, result = u16(data, 4), u32(data, 6), u16(data, 10), data[12]
+            if result and index >= 2 and (self.account_id is None or aid in (self.account_id, self.player_id)):
+                if amount > 0:
+                    previous = self.inventory.get(index)
+                    if previous and previous[0] == nameid:
+                        self.inventory[index] = (nameid, amount, *previous[2:])
+                    else:
+                        self.inventory[index] = (nameid, amount, 0, False)
+                    self.inventory_slots[index] = amount
+                else:
+                    self.inventory.pop(index, None)
+                    self.inventory_slots.pop(index, None)
         elif opcode in (0x0999, 0x099A, 0x0908):
             index = u16(data, 2)
             if item := self.inventory.get(index):
@@ -3007,7 +3252,10 @@ class World:
                         self._player_attacked_mobs.pop(entity_id, None)
                     if vanish_type == 1 and self.is_self_entity(gid, real_gid):
                         self.player_hp = 0
+                        self.farm_target_gid = None
+                        self.locked_combat_mob_gid = None
                         self._mark_player_dead()
+                        return
                     mob = self.entity("mob", real_gid) or self.entity("mob", gid)
                     if mob and vanish_type == 1:  # 1 = DEAD
                         now = time.monotonic()
@@ -3403,6 +3651,7 @@ class World:
                 current = self.entity("drop", aid)
                 if current and current.catalog_id == item and current.track.target == cell:
                     self.entities[aid] = replace(current, amount=max(1, cnt), last_seen_ts=now)
+                    self._touch_entity_activity(aid, now=now)
                     return
                 if current:
                     self._remove_entity(aid)
@@ -3421,6 +3670,7 @@ class World:
                               created_at=now, last_seen_ts=now, source_mob_id=src_mob_id)
                 self._update_drop_owner(drop)
                 self.entities[aid] = drop
+                self._touch_entity_activity(aid, now=now)
                 self.recent_seen_drops.append({
                     "aid": aid,
                     "item_id": item,
@@ -3552,8 +3802,9 @@ class World:
                     signature = (opcode, len(data), detected)
                     if signature not in self._seen_posdir_layouts and len(self._seen_posdir_layouts) < 12:
                         self._seen_posdir_layouts.add(signature)
-                        move_dbg = f" (move_off={detected + 4})" if walking else ""
-                        print(f"[Feed] PosDir {detected}{move_dbg} no pacote 0x{opcode:04X} de {len(data)} bytes.", flush=True)
+                        if log_verbose_packets:
+                            move_dbg = f" (move_off={detected + 4})" if walking else ""
+                            print(f"[Feed] PosDir {detected}{move_dbg} no pacote 0x{opcode:04X} de {len(data)} bytes.", flush=True)
                 elif len(data) >= 90:
                     fallback_off = len(data) - (34 if walking else 27)
                     if fallback_off >= 55:
@@ -3569,6 +3820,8 @@ class World:
         kind = None
         if is_kafra(job, self.entity_names.get(entity_id)):
             kind = "npc"
+        elif job == 45:
+            kind = "warp"
         elif obj_type == 0:
             kind = "player"
         elif obj_type in (1, 6):

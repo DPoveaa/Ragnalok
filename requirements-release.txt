@@ -1,0 +1,10 @@
+# Auto-generated pinned runtime dependencies from AST import audit
+capstone==5.0.9
+numpy==2.4.6
+opencv-python-headless==5.0.0.93
+pefile==2024.8.26
+pillow==12.2.0
+psutil==7.2.2
+pydivert==4.0.1
+scapy==2.8.0
+unicorn==2.1.4

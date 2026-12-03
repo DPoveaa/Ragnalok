@@ -26,7 +26,8 @@ from threading import Event, Lock, Thread
 import psutil
 
 from bot_farm_controller import BotFarmController
-from packet_relay import PacketRelay, get_packet_relay, load_checksum_engine
+from graceful_shutdown import get_shutdown_manager, install_shutdown_hooks, request_graceful_shutdown
+from packet_relay import DebugPacketSniffer, PacketRelay, get_packet_relay, get_process_command_line, load_checksum_engine
 from rathena_feed import (
     DEFAULT_GRF,
     DEFAULT_LENGTHS,
@@ -474,15 +475,21 @@ class Overlay(OverlayGdiMixin, OverlayNavMixin, OverlayHudMixin):
 
 
     def refresh(self):
-        started = time.perf_counter()
         try:
             self._refresh_frame()
         except Exception:
             log_overlay_exception("REFRESH")
         finally:
-            target_ms = 16 if self._hud_render_foreground else 40
-            elapsed_ms = int((time.perf_counter() - started) * 1000)
-            self.window.after(max(1, target_ms - elapsed_ms), self.refresh)
+            now_pc = time.perf_counter()
+            period = (1.0 / 30.0) if self._hud_render_foreground else 0.05
+            next_at = getattr(self, "_next_refresh_at", 0.0)
+            if next_at <= 0.0 or (now_pc - next_at) > period * 3.0:
+                next_at = now_pc + period
+            else:
+                next_at += period
+            self._next_refresh_at = next_at
+            delay_ms = max(1, round((next_at - now_pc) * 1000.0))
+            self.window.after(delay_ms, self.refresh)
 
     def _refresh_frame(self):
         camera = getattr(self.feed, "camera", None)
@@ -811,6 +818,66 @@ def autodetect_live_session(args, stop_event=None):
     Thread(target=warmup_memory_bridge, kwargs={"pid": args.ragexe_pid}, name="warmup_memory_bridge", daemon=True).start()
 
 
+def run_debug_session(args, stop_event=None) -> None:
+    """Anexa ao Ragexe.exe antes do login e captura todo o tráfego TCP (Login/Char/PIN/Map) via Flag.SNIFF."""
+    target_name = "ragexe.exe"
+    last_status = None
+    target_proc = None
+
+    print("[Debug] Aguardando inicialização de Ragexe.exe (attach imediato pré-login)...", flush=True)
+    while target_proc is None:
+        if stop_event is not None and stop_event.is_set():
+            return
+        for p in psutil.process_iter(["pid", "name"]):
+            try:
+                pname = p.info["name"]
+                if pname and pname.lower() == target_name:
+                    target_proc = p
+                    break
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+        if target_proc is None:
+            status = "[Debug] Aguardando processo Ragexe.exe..."
+            if status != last_status:
+                print(status, flush=True)
+                last_status = status
+            if stop_event is not None:
+                if stop_event.wait(0.1):
+                    return
+            else:
+                time.sleep(0.1)
+
+    pid = int(target_proc.pid)
+    exe_path = ""
+    try:
+        exe_path = str(target_proc.exe())
+    except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+        pass
+    cmdline = get_process_command_line(pid)
+
+    print("-" * 60, flush=True)
+    print(f"[Debug] Ragexe.exe detectado imediatamente: PID={pid}", flush=True)
+    print(f"[Debug] Exe:     {exe_path or '(indisponivel)'}", flush=True)
+    print(f"[Debug] CmdLine: {cmdline or '(vazio/indisponivel)'}", flush=True)
+    print("-" * 60, flush=True)
+
+    sniffer = DebugPacketSniffer(
+        pid,
+        log_dir=_get_base_dir() / "logs",
+        cmdline=cmdline,
+        exe_path=exe_path,
+        stop_event=stop_event,
+    )
+    try:
+        sniffer.run()
+    except KeyboardInterrupt:
+        print("\n[Debug] Encerrando sniffer passivo...", flush=True)
+    finally:
+        sniffer.stop()
+        sniffer.close()
+
+
+
 def run_live(root, args, names, tray=None):
     lengths = packet_lengths(args.packet_lengths)
     world = World(args.initial_map, args.legacy_fields, args.player_speed)
@@ -849,7 +916,12 @@ def run_live(root, args, names, tray=None):
     relay = None
     if not args.mock:
         detected_server = str(args.server) if getattr(args, "server", None) else None
-        relay = PacketRelay(detected_port, on_packet=bridge.on_packet, server_ip=detected_server)
+        relay = PacketRelay(
+            detected_port,
+            on_packet=bridge.on_packet,
+            server_ip=detected_server,
+            target_pid=getattr(args, "ragexe_pid", None),
+        )
         if not relay.start(detected_port):
             raise RuntimeError(f"Não foi possível iniciar PacketRelay na porta {detected_port} (WinDivert/pydivert).")
         ready.set()
@@ -891,6 +963,7 @@ def run_live(root, args, names, tray=None):
     overlay._hardware_cursor = getattr(args, "hardware_cursor", False)
     if relay is not None:
         overlay._packet_relay = relay
+        relay.add_session_reset_callback(lambda reason: world.purge_session_entities(reason))
         world.on_server_move_callback = lambda _m: relay.begin_map_loading()
 
         def _on_map_accept():
@@ -936,15 +1009,17 @@ def run_live(root, args, names, tray=None):
         else:
             root.after(100, watch_worker)
 
-    def _cleanup_on_exit():
-        if relay is not None:
-            try:
-                relay.stop()
-            except Exception:
-                pass
+    shutdown_mgr = get_shutdown_manager()
+    shutdown_mgr.configure(
+        relay=relay,
+        overlay=overlay,
+        root=root,
+        stop_event=stop,
+        tray=tray,
+        controller_getter=lambda: getattr(overlay, "_net_farm_controller", None),
+    )
 
-    atexit.register(_cleanup_on_exit)
-    root.protocol("WM_DELETE_WINDOW", lambda: overlay._request_exit_from_tray(stop))
+    root.protocol("WM_DELETE_WINDOW", lambda: request_graceful_shutdown("WM_CLOSE"))
     if getattr(overlay, "_hud_panel", None) is not None:
         overlay._hud_panel.protocol("WM_DELETE_WINDOW", lambda: overlay._request_exit_from_tray(stop))
 
@@ -956,9 +1031,14 @@ def run_live(root, args, names, tray=None):
         root.mainloop()
     finally:
         stop.set()
+        if getattr(overlay, "_net_farm_controller", None) is not None:
+            try:
+                overlay._net_farm_controller.stop()
+            except Exception:
+                pass
         if relay is not None:
             try:
-                relay.stop()
+                relay.graceful_drain_and_close()
             except Exception:
                 pass
         for thread in threads:
@@ -982,6 +1062,102 @@ def tcp_port(value):
     return port
 
 
+def _configure_frozen_dll_dirs() -> None:
+    """Register bundled _MEIPASS/_internal DLL directories for PyInstaller frozen builds."""
+    if not getattr(sys, "frozen", False):
+        return
+    _meipass = getattr(sys, "_MEIPASS", None)
+    _base_dir = _get_base_dir()
+    _dll_dirs = []
+    if _meipass:
+        _dll_dirs.extend([Path(_meipass), Path(_meipass) / "unicorn" / "lib"])
+    _dll_dirs.extend([_base_dir / "_internal", _base_dir / "_internal" / "unicorn" / "lib"])
+    if hasattr(os, "add_dll_directory"):
+        _handles = globals().setdefault("_FROZEN_DLL_DIR_HANDLES", [])
+        for _d in _dll_dirs:
+            if _d.is_dir():
+                try:
+                    _handles.append(os.add_dll_directory(str(_d)))
+                except OSError:
+                    pass
+    if not os.environ.get("LIBUNICORN_PATH"):
+        for _d in _dll_dirs:
+            if (_d / "unicorn.dll").is_file():
+                os.environ["LIBUNICORN_PATH"] = str(_d)
+                break
+
+
+def _run_check_imports() -> int:
+    """Verify all required third-party, local modules, and native DLLs without launching hooks."""
+    import importlib
+
+    _configure_frozen_dll_dirs()
+    required_modules = [
+        "psutil",
+        "pydivert",
+        "pydivert.windivert_dll",
+        "unicorn",
+        "capstone",
+        "pefile",
+        "numpy",
+        "PIL",
+        "PIL.Image",
+        "PIL.ImageTk",
+        "PIL.ImageGrab",
+        "PIL.ImageDraw",
+        "cv2",
+        "scapy",
+        "tkinter",
+        "bot_farm_controller",
+        "graceful_shutdown",
+        "grf_catalog_ui",
+        "grf_reader",
+        "item_db_catalog",
+        "overlay_gdi",
+        "overlay_hud",
+        "overlay_nav",
+        "packet_relay",
+        "rathena_feed",
+        "rathena_terrain",
+        "ro_cmd_queue",
+        "themida_send_emu",
+        "win32_cam_reader",
+    ]
+    failures: list[str] = []
+    for mod_name in required_modules:
+        try:
+            importlib.import_module(mod_name)
+        except Exception as exc:
+            failures.append(f"{mod_name}: {exc}")
+
+    try:
+        import pydivert.windivert_dll as _wd
+
+        dll_path = Path(_wd.DLL_PATH)
+        sys_path = dll_path.with_suffix(".sys")
+        if not dll_path.is_file():
+            failures.append(f"WinDivert DLL missing at {dll_path}")
+        if not sys_path.is_file():
+            failures.append(f"WinDivert SYS missing at {sys_path}")
+    except Exception as exc:
+        failures.append(f"pydivert.windivert_dll check: {exc}")
+
+    try:
+        import unicorn as _uc
+
+        _uc.Uc(_uc.UC_ARCH_X86, _uc.UC_MODE_32)
+    except Exception as exc:
+        failures.append(f"unicorn.Uc init: {exc}")
+
+    if failures:
+        for item in failures:
+            print(f"[check-imports] FAIL: {item}", file=sys.stderr)
+        return 1
+
+    print(f"[check-imports] OK: {len(required_modules)} modules + WinDivert/Unicorn binaries verified.")
+    return 0
+
+
 def main():
     init_session_logging(str(_get_base_dir() / "session.log"))
     if len(sys.argv) == 1:
@@ -989,10 +1165,12 @@ def main():
     parser = argparse.ArgumentParser(description="Overlay Windows para rAthena e snapshots JSON.")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--live", action="store_true", help="Captura passiva do servidor de mapas rAthena.")
+    mode.add_argument("--debug", action="store_true", help="Sniffer passivo completo (Login/Char/PIN/Map) antes do login, sem HUD.")
     mode.add_argument("--mock", action="store_true", help="Pacotes mockados via TCP em 127.0.0.1.")
     mode.add_argument("--list-interfaces", action="store_true", help="Lista interfaces disponíveis para captura.")
     mode.add_argument("--source", type=Path, help="Arquivo local de snapshots JSON completos.")
     mode.add_argument("--demo", action="store_true", help="Janela de teste com dados simulados.")
+    mode.add_argument("--check-imports", action="store_true", help="Verifica imports e binários nativos sem iniciar overlay ou hooks.")
     parser.add_argument("--catalog", type=Path, default=DEFAULT_CATALOG)
     parser.add_argument("--interface", help="Nome ou identificador da interface Npcap (autodetectado se omitido).")
     parser.add_argument("--server", type=ipaddress.ip_address, help="IP do servidor de mapas (autodetectado se omitido).")
@@ -1048,7 +1226,7 @@ def main():
             args.click_method = "postmsg"
         else:
             args.click_method = legacy
-    if args.admin or args.live or args.mock:
+    if args.admin or args.live or args.mock or args.debug:
         shell = ctypes.windll.shell32
         if not shell.IsUserAnAdmin():
             relaunch = shell.ShellExecuteW
@@ -1065,6 +1243,13 @@ def main():
             if result > 32:
                 return
             print(f"[Admin] Elevação UAC não concedida (código {result}). O Windows pode bloquear cliques no jogo.", flush=True)
+        try:
+            from themida_send_emu import enable_se_debug_privilege
+            enable_se_debug_privilege()
+        except Exception:
+            pass
+    if args.check_imports:
+        raise SystemExit(_run_check_imports())
     if args.list_interfaces:
         try:
             list_interfaces()
@@ -1083,26 +1268,9 @@ def main():
         parser.error("Parâmetros de câmera ou velocidade inválidos.")
 
     tray_exit_event = Event()
-    if getattr(sys, "frozen", False):
-        _meipass = getattr(sys, "_MEIPASS", None)
-        _base_dir = _get_base_dir()
-        _dll_dirs = []
-        if _meipass:
-            _dll_dirs.extend([Path(_meipass), Path(_meipass) / "unicorn" / "lib"])
-        _dll_dirs.extend([_base_dir / "_internal", _base_dir / "_internal" / "unicorn" / "lib"])
-        if hasattr(os, "add_dll_directory"):
-            _handles = globals().setdefault("_FROZEN_DLL_DIR_HANDLES", [])
-            for _d in _dll_dirs:
-                if _d.is_dir():
-                    try:
-                        _handles.append(os.add_dll_directory(str(_d)))
-                    except OSError:
-                        pass
-        if not os.environ.get("LIBUNICORN_PATH"):
-            for _d in _dll_dirs:
-                if (_d / "unicorn.dll").is_file():
-                    os.environ["LIBUNICORN_PATH"] = str(_d)
-                    break
+    install_shutdown_hooks()
+    get_shutdown_manager().configure(stop_event=tray_exit_event)
+    _configure_frozen_dll_dirs()
     if args.live or args.mock:
         try:
             import unicorn
@@ -1114,6 +1282,12 @@ def main():
     tray = WindowsTrayIcon("Ragnalok Overlay", on_exit=tray_exit_event.set)
     tray.start()
     atexit.register(tray.stop)
+    if args.debug:
+        try:
+            run_debug_session(args, stop_event=tray_exit_event)
+        finally:
+            tray.stop()
+        return
     if args.live:
         autodetect_live_session(args, stop_event=tray_exit_event)
     elif args.mock and not args.port:
@@ -1179,7 +1353,30 @@ def main():
         tray.stop()
 
 
+def disable_console_quick_edit() -> None:
+    """Desativa ENABLE_QUICK_EDIT_MODE e ENABLE_INSERT_MODE no console Windows para evitar pausa ao clicar."""
+    if os.name != "nt":
+        return
+    try:
+        STD_INPUT_HANDLE = -10
+        ENABLE_INSERT_MODE = 0x0020
+        ENABLE_QUICK_EDIT_MODE = 0x0040
+        ENABLE_EXTENDED_FLAGS = 0x0080
+        kernel32 = ctypes.windll.kernel32
+        h_stdin = kernel32.GetStdHandle(STD_INPUT_HANDLE)
+        if not h_stdin or h_stdin == -1:
+            return
+        mode = wintypes.DWORD(0)
+        if not kernel32.GetConsoleMode(h_stdin, ctypes.byref(mode)):
+            return
+        new_mode = (mode.value | ENABLE_EXTENDED_FLAGS) & ~(ENABLE_QUICK_EDIT_MODE | ENABLE_INSERT_MODE)
+        kernel32.SetConsoleMode(h_stdin, new_mode)
+    except Exception:
+        pass
+
+
 if __name__ == "__main__":
+    disable_console_quick_edit()
     init_session_logging()
     try:
         main()
